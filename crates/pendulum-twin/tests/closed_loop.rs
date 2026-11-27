@@ -1,0 +1,232 @@
+//! End-to-end: the real engine (estimator, calibration, swing-up, LQR) driving
+//! the twin through the byte-level board emulation, on virtual time.
+
+use pendulum_core::calibration::CalReport;
+use pendulum_core::clock::{Clock, VirtualClock};
+use pendulum_core::model::wrap_pi;
+use pendulum_core::net::{Command, Hub, ModeKind, ServerMsg};
+use pendulum_core::{Config, Engine};
+use pendulum_twin::{make, SharedTwin, TwinParams};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+
+struct Rig {
+    engine: Engine,
+    twin: SharedTwin,
+    clock: Arc<VirtualClock>,
+    cmd: Sender<Command>,
+    rx: Receiver<Arc<ServerMsg>>,
+}
+
+fn rig(p: TwinParams) -> Rig {
+    rig_cfg(p, Config::default())
+}
+
+fn rig_cfg(p: TwinParams, cfg: Config) -> Rig {
+    let clock = Arc::new(VirtualClock::new());
+    let (twin, link) = make(p, clock.clone());
+    let hub = Hub::new();
+    let rx = hub.subscribe(1, 1_000_000);
+    let (cmd, cmd_rx) = mpsc::channel();
+    let mut engine = Engine::new(cfg, Box::new(link), clock.clone(), hub, cmd_rx, None, None);
+    engine.startup();
+    Rig { engine, twin, clock, cmd, rx }
+}
+
+impl Rig {
+    fn run(&mut self, secs: f64) {
+        let t = self.clock.now() + secs;
+        self.engine.run_until(t);
+    }
+
+    fn drain(&self) -> Vec<Arc<ServerMsg>> {
+        self.rx.try_iter().collect()
+    }
+
+    fn calibrate(&mut self) -> CalReport {
+        self.cmd.send(Command::Calibrate).unwrap();
+        for _ in 0..240 {
+            self.run(0.5);
+            for m in self.drain() {
+                if let ServerMsg::Calibration(r) = &*m {
+                    return (**r).clone();
+                }
+            }
+        }
+        panic!("calibration did not finish");
+    }
+
+    fn mode(&self) -> ModeKind {
+        self.engine.status().mode
+    }
+}
+
+fn print_report(r: &CalReport) {
+    for n in &r.notes {
+        eprintln!("  note: {n}");
+    }
+    for w in &r.warnings {
+        eprintln!("  WARN: {w}");
+    }
+}
+
+#[test]
+fn calibration_recovers_hidden_parameters() {
+    let p = TwinParams::default();
+    let mut r = rig(p);
+    let rep = r.calibrate();
+    print_report(&rep);
+    assert!(rep.ok, "{}", rep.message);
+    let c = rep.calibration.unwrap();
+    assert_eq!(c.sensors.angle_sign, p.angle.sign, "angle sign");
+    assert_eq!(c.sensors.cart_sign, p.encoder.sign, "cart sign");
+    // Hanging reading within noise + drift (σ_drift 6 mrad ≈ 4 counts).
+    assert!((c.sensors.angle_hang_raw - p.angle.hang_raw).abs() < 12.0, "hang {}", c.sensors.angle_hang_raw);
+    assert!((c.sensors.cart_counts_per_m / p.encoder.counts_per_m - 1.0).abs() < 0.03);
+    let truth = p.plant;
+    let rel = |a: f64, b: f64| (a / b - 1.0).abs();
+    assert!(rel(c.model.omega0(), truth.omega0()) < 0.02, "ω0 {} vs {}", c.model.omega0(), truth.omega0());
+    assert!(rel(c.model.force_per_pwm, truth.force_per_pwm) < 0.2, "gain {}", c.model.force_per_pwm);
+    assert!(rel(c.model.b_cart, truth.b_cart) < 0.25, "B {}", c.model.b_cart);
+    // Cart must be centred afterwards.
+    let x = r.twin.lock().unwrap().phys.s.x;
+    assert!(x.abs() < 0.02, "cart at {x}");
+}
+
+fn swing_up_and_hold(r: &mut Rig, label: &str) {
+    r.cmd.send(Command::SwingUp).unwrap();
+    // Wait for a sustained (2 s) balance; aborted catches and retries are allowed.
+    let mut since: Option<f64> = None;
+    let mut t_caught = None;
+    for i in 0..400 {
+        r.run(0.1);
+        let t = i as f64 * 0.1;
+        assert!(r.mode() != ModeKind::Fault, "{label}: fault {:?}", r.engine.status().fault);
+        if r.mode() == ModeKind::Balance {
+            let s0 = *since.get_or_insert(t);
+            if t - s0 >= 2.0 {
+                t_caught = Some(s0);
+                break;
+            }
+        } else {
+            since = None;
+        }
+    }
+    let t_caught = t_caught.unwrap_or_else(|| panic!("{label}: never held the rod up"));
+    // Balance for 10 s and measure.
+    let mut max_th: f64 = 0.0;
+    let mut max_x: f64 = 0.0;
+    let mut sum2 = 0.0;
+    let n = 1000;
+    for _ in 0..n {
+        r.run(0.01);
+        let s = r.twin.lock().unwrap().phys.s;
+        let th = wrap_pi(s.theta);
+        max_th = max_th.max(th.abs());
+        max_x = max_x.max(s.x.abs());
+        sum2 += th * th;
+        assert_eq!(r.mode(), ModeKind::Balance, "{label}: dropped out of balance");
+    }
+    let rms = (sum2 / n as f64).sqrt();
+    eprintln!("{label}: caught after {t_caught:.1} s, θ rms {:.2}° peak {:.2}°, |x| max {:.0} mm", rms.to_degrees(), max_th.to_degrees(), max_x * 1e3);
+    assert!(rms < 0.035, "{label}: θ rms {rms}");
+    assert!(max_x < 0.2, "{label}: cart wandered {max_x}");
+}
+
+#[test]
+fn swing_up_and_balance_after_calibration() {
+    let mut r = rig(TwinParams::default());
+    let rep = r.calibrate();
+    assert!(rep.ok, "{}", rep.message);
+    swing_up_and_hold(&mut r, "default twin");
+    // Programmed push (thesis protocol: 500 PWM for 0.1 s) must be rejected.
+    r.cmd.send(Command::Push { pwm: 500.0, duration: 0.1 }).unwrap();
+    r.run(3.0);
+    assert_eq!(r.mode(), ModeKind::Balance);
+    let th = wrap_pi(r.twin.lock().unwrap().phys.s.theta);
+    assert!(th.abs() < 0.1);
+}
+
+#[test]
+fn integral_action_centres_cart_despite_angle_offset() {
+    // The rod sensor zero drifts after calibration: LQR without integral parks the cart
+    // off-centre (hardware: ~80 mm per 20 mrad); LQI must bring it back.
+    let mut p = TwinParams::default();
+    p.angle.drift_std = 0.0;
+    let mut r = rig(p);
+    assert!(r.calibrate().ok);
+    {
+        let mut tw = r.twin.lock().unwrap();
+        let mut q = *tw.params();
+        q.angle.hang_raw += 0.02 * 4096.0 / std::f64::consts::TAU * q.angle.sign; // +20 mrad offset
+        tw.set_params(q);
+    }
+    swing_up_and_hold(&mut r, "20 mrad offset");
+    // Let the integrator converge, then average over 25 s (the cart wanders
+    // ±10 mm on short windows from stiction and disturbances, as on hardware).
+    r.run(20.0);
+    let mut mean = 0.0;
+    for _ in 0..2500 {
+        r.run(0.01);
+        mean += r.twin.lock().unwrap().phys.s.x / 2500.0;
+    }
+    eprintln!("mean cart position with offset: {:.1} mm", mean * 1e3);
+    assert!(mean.abs() < 0.015, "cart parked at {mean}");
+}
+
+#[test]
+fn randomized_units_calibrate_and_balance() {
+    for seed in 11..15 {
+        let p = TwinParams::default().randomized(0.15, seed);
+        let mut r = rig(p);
+        let rep = r.calibrate();
+        print_report(&rep);
+        assert!(rep.ok, "seed {seed}: {}", rep.message);
+        let c = rep.calibration.unwrap();
+        assert_eq!(c.sensors.angle_sign, p.angle.sign, "seed {seed}");
+        assert_eq!(c.sensors.cart_sign, p.encoder.sign, "seed {seed}");
+        swing_up_and_hold(&mut r, &format!("seed {seed}"));
+    }
+}
+
+#[test]
+fn survives_lossy_link() {
+    let mut p = TwinParams::default();
+    p.board.drop_prob = 0.02;
+    p.board.corrupt_prob = 0.01;
+    let mut r = rig(p);
+    assert!(r.calibrate().ok);
+    swing_up_and_hold(&mut r, "lossy link");
+}
+
+#[test]
+fn stop_disables_motor_immediately() {
+    let mut r = rig(TwinParams::default());
+    assert!(r.calibrate().ok);
+    r.cmd.send(Command::SwingUp).unwrap();
+    r.run(1.0);
+    r.cmd.send(Command::Stop).unwrap();
+    r.run(0.02);
+    assert!(!r.twin.lock().unwrap().view().enabled);
+}
+
+#[test]
+fn swapped_reply_fields_are_detected_and_fixable_by_config() {
+    let mut p = TwinParams::default();
+    p.board.swap_fields = true;
+    // At rest a swap is undetectable (the encoder powers up at 0, a valid 12-bit value);
+    // calibration moves the cart and must stop with a pointer to the fix.
+    let mut r = rig(p);
+    r.cmd.send(Command::Calibrate).unwrap();
+    r.run(60.0);
+    let st = r.engine.status();
+    assert_eq!(st.mode, ModeKind::Fault);
+    let f = st.fault.unwrap();
+    assert!(f.contains("swap"), "fault should point at swap_fields: {f}");
+    // With the documented fix it calibrates normally.
+    let mut cfg = Config::default();
+    cfg.sensors.swap_fields = true;
+    let mut r = rig_cfg(p, cfg);
+    let rep = r.calibrate();
+    assert!(rep.ok, "{}", rep.message);
+}

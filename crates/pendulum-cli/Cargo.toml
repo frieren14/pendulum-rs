@@ -1,0 +1,14 @@
+[package]
+name = "pendulum-cli"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+crossterm = "0.29.0"
+pendulum-core = { version = "0.1.0", path = "../pendulum-core" }
+pendulum-twin = { version = "0.1.0", path = "../pendulum-twin" }
+ratatui = "0.30.2"
+serde_json = "1.0.154"
+toml = "1.2.3"

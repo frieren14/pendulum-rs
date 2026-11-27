@@ -1,0 +1,8 @@
+[package]
+name = "pendulum-twin"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+pendulum-core = { version = "0.1.0", path = "../pendulum-core" }
+serde = { version = "1.0.229", features = ["derive"] }

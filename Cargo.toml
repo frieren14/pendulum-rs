@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[profile.release]
+opt-level = 3
+debug = 1
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# Rune (GUI) is pinned to a dev revision; Cargo does not inherit a dependency's
+# patches, so Rune's vendored crates are patched here at the same rev.
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "6594ff297957db4938f3afa36726e349555490b7" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "6594ff297957db4938f3afa36726e349555490b7" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "6594ff297957db4938f3afa36726e349555490b7" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "6594ff297957db4938f3afa36726e349555490b7" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "6594ff297957db4938f3afa36726e349555490b7" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "6594ff297957db4938f3afa36726e349555490b7" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "6594ff297957db4938f3afa36726e349555490b7" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "6594ff297957db4938f3afa36726e349555490b7" }

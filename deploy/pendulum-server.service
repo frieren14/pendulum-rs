@@ -1,0 +1,29 @@
+[Unit]
+Description=ACROME linear inverted pendulum control server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/opt/pendulum/pendulum-server --config /etc/pendulum/pendulum.toml
+User=pendulum
+Group=pendulum
+SupplementaryGroups=dialout
+# Calibration is written to /var/lib/pendulum/calibration.toml
+StateDirectory=pendulum
+# Real-time control thread (SCHED_FIFO) and locked memory without running as root.
+AmbientCapabilities=CAP_SYS_NICE CAP_IPC_LOCK
+CapabilityBoundingSet=CAP_SYS_NICE CAP_IPC_LOCK
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+# SIGTERM makes the server send motor-disable frames before exiting.
+KillSignal=SIGTERM
+TimeoutStopSec=5
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

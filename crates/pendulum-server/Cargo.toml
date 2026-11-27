@@ -1,0 +1,13 @@
+[package]
+name = "pendulum-server"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+libc = "0.2.191"
+pendulum-core = { version = "0.1.0", path = "../pendulum-core" }
+pendulum-twin = { version = "0.1.0", path = "../pendulum-twin" }
+serde_json = "1.0.154"
+serialport = { version = "4.10.1", default-features = false }
