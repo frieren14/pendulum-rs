@@ -162,6 +162,8 @@ impl TwinParams {
         f(&mut m.fc_pos);
         f(&mut m.fc_neg);
         f(&mut m.f_static);
+        f(&mut m.fc_off);
+        f(&mut m.f_static_off);
         f(&mut m.force_per_pwm);
         f(&mut m.act_tau);
         f(&mut m.b_pivot);

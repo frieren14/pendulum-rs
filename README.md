@@ -14,6 +14,10 @@ Rust software for the [ACROME Linear Inverted Pendulum](https://acrome.net/produ
     board (byte-exact protocol, UART timing) plus a physics model calibrated against a real
     unit. Calibration, homing, swing-up and balance behave as on the hardware.
 
+![The desktop app in Simulation mode: the rig drawing with the cart balancing the rod, live plots, LQR controls and the digital-twin panel](docs/screenshot.png)
+
+*The GUI balancing the digital twin after calibration. The Calibration panel compares the identified model with the twin's hidden "true" values.*
+
 > **⚠️ Untested on real hardware.** All of this has been developed and tested only against the
 > digital twin. It has not yet run on a physical ACROME pendulum or a Raspberry Pi, and the deploy
 > script has not been run against a real Pi. Some hardware details are inferred rather than
@@ -140,6 +144,8 @@ reach the port can move the motor, so keep the Pi on a trusted network or set
 | `encoder` field = **cart** encoder, 16-bit wrapping, ≈8006 counts/m | | Published study: 5268 counts over 0.658 m. **Medium**: calibration measures it |
 | Cart travel between end stops | ≈0.658 m (rail/workspace spec says 800 mm) | Published study. Calibration measures it |
 | Physical parameters | cart 0.472 kg, rod 0.168 kg, COM 0.2125 m, 34 N·s/m viscous, 1.45/1.53 N Coulomb, 2.0 N stiction, 0.0392 N per PWM, 4.6 Hz actuator lag, ~20 ms angle delay, rod period 1.06 s | Hardware identification of a real ACROME unit (NUS sim-to-real project, 2026). Consistent with ACROME's 1000 mm/s max-speed spec. Our calibration re-identifies the control-relevant ones |
+| Cart friction with the **driver on** | Coulomb 1.45/1.53 N, viscous 34 N·s/m; static 3.0 N | Published hardware fit (driver on). Their static fit hit its 2.0 N bound and a slow ramp broke away at 60–120 PWM (2.4–4.7 N), so we use 3.0 N |
+| Cart friction with the **driver off / unpowered** | static 5.0 N, Coulomb 3.5 N, viscous 9.2 N·s/m | **Not measured.** Observed on the real unit: a swinging rod does not move the cart with the motor off (the cart must back-drive belt, gearbox and motor). A rod falling from upright pushes the cart sideways with at most ≈3.8 N, so stiction must exceed that |
 | Board watchdog (motor off if the host stops talking) | **Unknown** | Not documented. **Assume there is none** (see Safety) |
 
 ---
@@ -243,7 +249,7 @@ GUI fades the cart and shows a banner until then.
    Coulomb friction.
 6. **Rod excitation**: shakes the cart at the rod's resonance until the swing grows (this also gives
    the angle sensor's sign).
-7. **Free swing**: holds the cart for 8 s and fits the rod's natural frequency and damping.
+7. **Free swing**: holds the cart for 6 s and fits the rod's natural frequency and damping.
 
 The result is applied immediately (the LQR is redesigned for the identified model) and saved to
 `calibration.file`. It survives restarts, but **homing does not**: run **Home** after every
@@ -321,7 +327,8 @@ For comparison, the published hardware results are 0.98° (best) and 1.39° (ACR
 
 - the coupled cart–rod dynamics, the actuator's first-order lag and pure delay, and viscous,
   Coulomb and **stick-slip static** friction on the cart (different with the driver on or off);
-  viscous and Coulomb friction at the pivot; end stops (stiff contact);
+  viscous and Coulomb friction at the pivot; end stops (stiff contact). With the driver off,
+  the cart has higher friction (it must back-drive the gearbox), so a swinging rod leaves it in place;
 - rod-angle sensor: 12-bit, ~20 ms delay, 4.2 mrad noise, slow zero drift (Ornstein–Uhlenbeck);
   cart encoder: quantised, 16-bit wrap, reset bit;
 - drive vibration (fitted process noise on the rod, only while the driver is on);
@@ -335,6 +342,10 @@ For comparison, the published hardware results are 0.98° (best) and 1.39° (ACR
 Defaults are the hardware-identified values cited in `crates/pendulum-core/src/model.rs`.
 Where real hardware will still differ: belt elasticity and gearbox backlash are not modelled, and
 the exact rod-angle sensor behaviour (potentiometer dead band, if any) is unknown.
+
+Known weak spot: on some randomised twin units (weak actuator plus high friction), swing-up needs
+several catch attempts. One of 40 test units took about 17 s and five attempts to hold the rod.
+It never faults, but it is slow.
 
 ---
 

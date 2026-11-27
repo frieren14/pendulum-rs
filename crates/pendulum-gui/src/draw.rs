@@ -58,6 +58,8 @@ const CX: f32 = 500.0;
 const PIVOT_Y: f32 = 420.0;
 const HALF_TRAVEL: f32 = 0.329;
 const ROD: f32 = 0.425;
+/// Half the drawn cart width: the end-block faces sit exactly where the cart touches them.
+const CART_HALF: f32 = 70.0;
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Vec<[f32; 2]> {
     vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
@@ -74,28 +76,40 @@ fn circle(cx: f32, cy: f32, r: f32) -> Vec<[f32; 2]> {
 pub struct RailMarks {
     /// Cart position known (homed)? If not, the cart is drawn faded.
     pub homed: bool,
+    /// Sensor signs/zeros identified? If not, the rod estimate is drawn faded.
+    pub calibrated: bool,
     pub x_ref: Option<f64>,
     pub hard_limit: f64,
     pub swing_limit: f64,
 }
 
 /// Scene-coordinate anchors for the part labels (they follow the cart).
-pub fn part_labels(x: f64, theta: f64) -> Vec<(&'static str, [f32; 2])> {
-    let cx = CX + x as f32 * M;
-    let stop_l = CX - HALF_TRAVEL * M - 60.0;
-    let stop_r = CX + HALF_TRAVEL * M + 60.0;
+pub fn part_labels(x: f64, theta: f64, homed: bool) -> Vec<(&'static str, [f32; 2])> {
+    let cx = CX + draw_x(x) * M;
+    let stop_l = CX - HALF_TRAVEL * M - CART_HALF;
+    let stop_r = CX + HALF_TRAVEL * M + CART_HALF;
     let th = theta as f32;
     // Put the rod label beside the rod's midpoint, on the outside of the swing.
     let mid = [cx + 0.5 * ROD * M * th.sin(), PIVOT_Y - 0.5 * ROD * M * th.cos()];
-    vec![
+    let mut v = vec![
         ("motor + encoder", [stop_l - 112.0, PIVOT_Y + 64.0]),
         ("end stop", [stop_l - 52.0, PIVOT_Y - 32.0]),
         ("end stop", [stop_r - 6.0, PIVOT_Y - 32.0]),
         ("belt + rails", [stop_r - 40.0, PIVOT_Y + 64.0]),
-        ("cart · angle sensor", [cx - 74.0, PIVOT_Y - 36.0]),
+        (if homed { "cart · angle sensor" } else { "cart: position unknown" }, [cx - 74.0, PIVOT_Y - 64.0]),
         ("rod 425 mm", [mid[0] + 18.0, mid[1] - 8.0]),
-        ("drag chain", [stop_r - 175.0, PIVOT_Y - 72.0]),
-    ]
+    ];
+    // The drag chain label follows the chain and is hidden when the chain is short.
+    let (start, anchor) = (cx + 30.0, stop_r + 20.0);
+    if anchor - start > 220.0 {
+        v.push(("drag chain", [(start + anchor) / 2.0 - 30.0, PIVOT_Y - 10.0 - (0.12 * (anchor - start)).clamp(12.0, 45.0) - 30.0]));
+    }
+    v
+}
+
+/// The cart physically cannot leave the end stops; an untrusted estimate can. Draw it on the rail.
+fn draw_x(x: f64) -> f32 {
+    (x as f32).clamp(-HALF_TRAVEL, HALF_TRAVEL)
 }
 
 /// Scene x of a cart position (for markers drawn in the view).
@@ -133,8 +147,8 @@ pub fn rig(p: &Palette, x: f64, theta: f64, pwm: f64, truth: Option<&TwinView>, 
         s = s.fill(vec![[rx, base_y + 14.0], [rx - 8.0, base_y + 28.0], [rx + 8.0, base_y + 28.0]], rgb(90, 170, 255));
     }
     // End blocks (the stops) and the motor with gearbox on the left.
-    let stop_l = CX - HALF_TRAVEL * M - 60.0;
-    let stop_r = CX + HALF_TRAVEL * M + 60.0;
+    let stop_l = CX - HALF_TRAVEL * M - CART_HALF;
+    let stop_r = CX + HALF_TRAVEL * M + CART_HALF;
     s = s.fill(rect(stop_l - 40.0, PIVOT_Y - 6.0, 40.0, 52.0), p.block);
     s = s.fill(rect(stop_r, PIVOT_Y - 6.0, 40.0, 52.0), p.block);
     s = s.fill(rect(stop_l - 110.0, PIVOT_Y + 2.0, 70.0, 30.0), p.motor);
@@ -150,14 +164,16 @@ pub fn rig(p: &Palette, x: f64, theta: f64, pwm: f64, truth: Option<&TwinView>, 
     s = s.line([stop_l - 10.0, PIVOT_Y + 24.0], [stop_r + 10.0, PIVOT_Y + 24.0], 3.0, LineCap::Round, p.belt);
     s = s.fill(circle(stop_l - 10.0, PIVOT_Y + 19.0, 7.0), p.hub).fill(circle(stop_r + 10.0, PIVOT_Y + 19.0, 7.0), p.hub);
 
-    let cx = CX + (x as f32) * M;
+    let cx = CX + draw_x(x) * M;
     // Drag chain from the cart to the right end block (a slack loop, as in the photo).
-    let anchor = [stop_r - 20.0, PIVOT_Y - 8.0];
-    let start = [cx + 60.0, PIVOT_Y - 10.0];
-    let span = (anchor[0] - start[0]).max(40.0);
+    // Fixed end on top of the right end block; the cart end is always to its left.
+    let anchor = [stop_r + 20.0, PIVOT_Y - 6.0];
+    let start = [cx + 30.0, PIVOT_Y - 10.0];
+    let span = (anchor[0] - start[0]).max(20.0);
+    let lift = (0.12 * span).clamp(12.0, 45.0);
     let chain = Path::new().move_to(start).cubic_to(
-        [start[0] + 0.35 * span, PIVOT_Y - 48.0],
-        [anchor[0] - 0.25 * span, PIVOT_Y - 52.0],
+        [start[0] + 0.3 * span, PIVOT_Y - 10.0 - lift],
+        [anchor[0] - 0.3 * span, PIVOT_Y - 6.0 - lift],
         anchor,
     );
     s = s.stroke_path(&chain, 6.0, LineCap::Round, p.chain);
@@ -186,7 +202,8 @@ pub fn rig(p: &Palette, x: f64, theta: f64, pwm: f64, truth: Option<&TwinView>, 
     // The rod (8 mm steel, 425 mm) from the pivot.
     let th = theta as f32;
     let tip = [cx + ROD * M * th.sin(), PIVOT_Y - ROD * M * th.cos()];
-    s = s.line([cx, PIVOT_Y], tip, 8.0, LineCap::Round, p.rod);
+    let rod_c = if marks.calibrated { p.rod } else { p.rod.alpha(0.35) };
+    s = s.line([cx, PIVOT_Y], tip, 8.0, LineCap::Round, rod_c);
     s = s.fill(circle(cx, PIVOT_Y, 13.0), p.hub).fill(circle(cx, PIVOT_Y, 5.0), p.rod);
     if hand {
         s = s.fill(circle(tip[0], tip[1], 16.0), Color { r: 0.95, g: 0.75, b: 0.6, a: 0.85 });

@@ -371,10 +371,10 @@ impl Calibrator {
                 if CartPositioner::arrived(x, self.vel, 0.0) {
                     let since = *self.arrived_since.get_or_insert(inp.t);
                     if inp.t - since > 0.4 {
-                        let next = if self.kind == CalKind::Home { Phase::Done } else { Phase::CartId };
+                        let done = self.kind == CalKind::Home || self.free_range.1 > 0;
+                        let next = if done { Phase::Done } else { Phase::CartId };
                         self.goto(next, inp.t);
                         self.stage_start = inp.t;
-                        self.cart_id_range.0 = self.log.len();
                         if next == Phase::Done {
                             return self.finish();
                         }
@@ -447,7 +447,9 @@ impl Calibrator {
                 let amp = amp_window(0.0, period);
                 let amp_prev = amp_window(period, 2.0 * period);
                 // The swing must be growing, i.e. locked in phase with the drive.
-                let enough = el >= 2.0 * period && amp > 0.15 && amp > 1.05 * amp_prev;
+                // Stop at a whole drive period (drive near zero) once the swing is big and growing.
+                let whole = (el / period).fract() < 0.004 / period * 1.5;
+                let enough = el >= 2.0 * period && amp > 0.3 && amp > 1.05 * amp_prev && whole;
                 if enough || el >= 10.0 * period {
                     if amp < 0.05 {
                         return self.fail(format!(
@@ -459,13 +461,17 @@ impl Calibrator {
                     self.goto(Phase::RodFree, inp.t);
                     return self.run(0.0, true);
                 }
-                let pwm = self.cfg.excite_pwm * (w * el).sin() + 0.3 * pos.step(&model, x, self.vel, 0.0);
+                // Ramp the amplitude (up to 2x) so high-friction units still get the rod going.
+                let a = (self.cfg.excite_pwm * (1.0 + 0.15 * el / period)).min(2.0 * self.cfg.excite_pwm);
+                let pwm = a * (w * el).sin() + 0.3 * pos.step(&model, x, self.vel, 0.0);
                 self.run(pwm, true)
             }
             Phase::RodFree => {
-                if el >= 8.0 {
+                if el >= 6.0 {
                     self.free_range.1 = self.log.len();
-                    return self.finish();
+                    // Finish with the cart back in the middle.
+                    self.goto(Phase::Centre, inp.t);
+                    return self.run(0.0, true);
                 }
                 // Hold the cart (enabled, zero PWM: back-EMF + friction hold it in place).
                 self.run(0.0, true)
@@ -689,7 +695,7 @@ impl Calibrator {
             }
             (-a / b).max(0.0)
         };
-        if amp < 0.03 {
+        if amp < 0.04 {
             return Err(format!("free swing too small to measure ({amp:.3} rad)"));
         }
         let wd = TAU / period;

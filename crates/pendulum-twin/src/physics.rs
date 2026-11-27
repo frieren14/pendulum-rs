@@ -197,20 +197,21 @@ impl Physics {
             // Would the cart stay put? Friction needed for ẍ = 0:
             let tdd0 = tau_rod / jp;
             let f_req = f_applied - ml * c * tdd0;
-            if f_req.abs() <= m.f_static {
+            let breakaway = if en { m.f_static } else { m.f_static_off };
+            if f_req.abs() <= breakaway {
                 self.stuck = true;
                 self.s.v = 0.0;
                 xdd = 0.0;
                 tdd = tdd0;
             } else {
                 self.stuck = false;
-                let fc = if f_req > 0.0 { m.fc_pos } else { m.fc_neg };
+                let fc = if !en { m.fc_off } else if f_req > 0.0 { m.fc_pos } else { m.fc_neg };
                 let r = solve(f_applied - fc * f_req.signum());
                 xdd = r.0;
                 tdd = r.1;
             }
         } else {
-            let fc = if v > 0.0 { m.fc_pos } else { -m.fc_neg };
+            let fc = if !en { m.fc_off * v.signum() } else if v > 0.0 { m.fc_pos } else { -m.fc_neg };
             let r = solve(f_applied - fc);
             xdd = r.0;
             tdd = r.1;

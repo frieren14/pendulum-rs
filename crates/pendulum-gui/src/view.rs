@@ -296,6 +296,7 @@ fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette) -> El {
     let homed = st.is_some_and(|x| x.homed);
     let marks = draw::RailMarks {
         homed,
+        calibrated: st.is_some_and(|x| x.calibrated),
         x_ref: last.map(|l| l.x_ref),
         hard_limit: 0.30,
         swing_limit: 0.20,
@@ -304,7 +305,7 @@ fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette) -> El {
         .w(rig_w)
         .h(RIG_H)
         .child(canvas(draw::rig(p, x, th, pwm, s.truth.as_ref(), s.hand, &marks)).w(rig_w).h(RIG_H).absolute(0.0, 0.0).key("rig"));
-    for (name, at) in draw::part_labels(x, th) {
+    for (name, at) in draw::part_labels(x, th, homed) {
         stage = stage.child(
             text(name).font(TextStyle::new(10.0, 500.0)).color(t.text_secondary).absolute(at[0] * k_px, at[1] * k_px),
         );
@@ -488,6 +489,8 @@ fn twin_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
         p.plant.fc_pos = x * d.fc_pos;
         p.plant.fc_neg = x * d.fc_neg;
         p.plant.f_static = x * d.f_static;
+        p.plant.fc_off = x * d.fc_off;
+        p.plant.f_static_off = x * d.f_static_off;
     }));
     v.push(scaled(t, "tw-mass", "Rod mass", p.plant.m_pend / d.plant.m_pend, 0.6..=1.6, format!("{:.0} g", p.plant.m_pend * 1e3), k, |p, x| {
         let d = TwinParams::default().plant;

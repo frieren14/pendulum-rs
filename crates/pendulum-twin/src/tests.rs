@@ -54,11 +54,11 @@ fn full_pwm_speed_matches_spec() {
 #[test]
 fn stiction_holds_small_pwm() {
     let mut tw = Twin::new(quiet());
-    // 40 PWM ≈ 1.57 N < 2.0 N static friction.
-    run_open_loop(&mut tw, 40.0, 1.0);
+    // 60 PWM ≈ 2.35 N < 3.0 N static friction.
+    run_open_loop(&mut tw, 60.0, 1.0);
     assert!((tw.phys.s.x - 0.07).abs() < 1e-9);
-    // 80 PWM ≈ 3.1 N breaks away.
-    run_open_loop(&mut tw, 80.0, 0.5);
+    // 120 PWM ≈ 4.7 N breaks away (published breakaway range 60-120 PWM).
+    run_open_loop(&mut tw, 120.0, 0.5);
     assert!(tw.phys.s.x > 0.08);
 }
 
@@ -118,4 +118,22 @@ fn corrupted_replies_are_rejected_by_driver() {
     let mut board = Board::new(Box::new(link), Duration::from_millis(3));
     assert!(board.transact(&CommandFrame::disabled()).is_err());
     assert!(board.stats.crc_errors + board.stats.timeouts == 1);
+}
+
+/// Observed on the real unit: with the motor off, a swinging rod does not move the cart.
+/// Worst case is the rod falling from upright and swinging through (peak ≈3.8 N sideways).
+#[test]
+fn swinging_rod_does_not_move_cart_with_motor_off() {
+    let mut p = TwinParams::default(); // includes drive vibration (only active when enabled)
+    p.theta0 = 0.02; // just off upright: falls and swings through full circles
+    let mut tw = Twin::new(p);
+    let mut r = Rng::new(5);
+    let x0 = tw.phys.s.x;
+    let mut max_omega: f64 = 0.0;
+    for k in 1..=10_000 {
+        tw.phys.advance_to(k as f64 * 1e-3, &mut r);
+        max_omega = max_omega.max(tw.phys.s.omega.abs());
+    }
+    assert!(max_omega > 10.0, "rod should swing hard (max ω {max_omega})");
+    assert!((tw.phys.s.x - x0).abs() < 1e-6, "cart moved {:.4} m with the motor off", tw.phys.s.x - x0);
 }

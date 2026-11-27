@@ -30,8 +30,14 @@ pub struct PlantModel {
     pub j_com: f64,
     /// Cart viscous friction with the driver enabled (includes motor back-EMF) [N s/m].
     pub b_cart: f64,
-    /// Cart viscous friction with the driver disabled (H-bridge open) [N s/m].
+    /// Cart viscous friction with the driver disabled or unpowered [N s/m].
     pub b_cart_off: f64,
+    /// Cart Coulomb and static friction with the driver disabled or unpowered [N]: the
+    /// cart then has to back-drive the belt, gearbox and motor. Not measured; chosen so a
+    /// freely swinging rod (peak sideways force ≈3.8 N when falling from upright) does not
+    /// move the cart, as observed on the real unit.
+    pub fc_off: f64,
+    pub f_static_off: f64,
     /// Coulomb friction moving in +x / -x [N].
     pub fc_pos: f64,
     pub fc_neg: f64,
@@ -61,9 +67,12 @@ impl Default for PlantModel {
             j_com: 0.00238,
             b_cart: 34.04,
             b_cart_off: 9.2,
+            fc_off: 3.5,
+            f_static_off: 5.0,
             fc_pos: 1.445,
             fc_neg: 1.532,
-            f_static: 2.0,
+            // Published fit hit its 2.0 N bound; their slow-ramp breakaway was 60-120 PWM (2.4-4.7 N).
+            f_static: 3.0,
             force_per_pwm: 1.647 / 42.0,
             act_tau: 1.0 / (2.0 * std::f64::consts::PI * 4.57),
             act_delay: 0.001,
@@ -96,9 +105,16 @@ impl PlantModel {
         self.m_pend * G * self.l_com
     }
 
-    /// Smooth Coulomb cart friction used for estimation and linear design.
+    /// Smooth Coulomb cart friction used for estimation and linear design (driver on).
     pub fn cart_friction(&self, v: f64) -> f64 {
+        self.cart_friction_mode(v, true)
+    }
+
+    pub fn cart_friction_mode(&self, v: f64, enabled: bool) -> f64 {
         let s = (v / 0.01).tanh();
+        if !enabled {
+            return self.fc_off * s;
+        }
         if s >= 0.0 {
             self.fc_pos * s
         } else {
@@ -117,7 +133,7 @@ impl PlantModel {
         let m12 = ml * c;
         let m22 = self.j_com + ml * self.l_com;
         let b = if enabled { self.b_cart } else { self.b_cart_off };
-        let fric = if coulomb { self.cart_friction(v) } else { 0.0 };
+        let fric = if coulomb { self.cart_friction_mode(v, enabled) } else { 0.0 };
         let tpiv = if coulomb { self.tc_pivot * (w / 0.01).tanh() } else { 0.0 };
         let force = if enabled { f } else { 0.0 };
         let f1 = force - b * v - fric + ml * w * w * sn;

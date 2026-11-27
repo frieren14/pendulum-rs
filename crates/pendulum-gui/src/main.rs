@@ -171,7 +171,7 @@ fn init() -> App {
 
 fn main() {
     rune::run(AppSpec::<App> {
-        scenes: &[("demo", demo::balancing), ("swing", demo::swinging), ("calibrated", demo::calibrated), ("light", demo::light)],
+        scenes: &[("demo", demo::balancing), ("swing", demo::swinging), ("calibrated", demo::calibrated), ("light", demo::light), ("uncalibrated", demo::uncalibrated), ("stop_right", demo::stop_right), ("stop_left", demo::stop_left)],
         min_size: Some((1100.0, 720.0)),
         setup: Some(setup),
         poll: Some(poll),
