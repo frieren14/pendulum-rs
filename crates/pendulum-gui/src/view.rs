@@ -6,7 +6,7 @@ use pendulum_core::net::{Command, Level, ModeKind};
 use pendulum_twin::{External, TwinParams};
 use rune::tok::{self, type_};
 use rune::{canvas, col, el, row, text, Color, Cx, El, TextStyle};
-use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Slider, TextInput};
+use rune_kit::{Button, ButtonVariant, Kit, ScrollBar, ScrollBarStyle, SegmentedControl, Slider, TextInput};
 
 const MONO: TextStyle = TextStyle::new(12.0, 450.0).features("'tnum' 1");
 const BIG: TextStyle = TextStyle::new(20.0, 650.0);
@@ -37,6 +37,40 @@ fn valued(name: &str, value: String, t: &tok::Theme, slider: El) -> El {
         .gap(2.0)
         .child(row().w_full().justify_between().child(label(name.to_string(), t.text)).child(text(value).font(MONO).color(t.text_secondary)))
         .child(slider)
+}
+
+/// A column that scrolls when its content is taller than the window, with a visible bar.
+fn scroller(key: &str, k: &Kit, c: El) -> El {
+    c.key(key).min_h(0.0).scroll(rune::ScrollSpec::default()).scroll_bar_styled(ScrollBarStyle::from_kit(k).always_visible())
+}
+
+/// A section whose body can be folded away; the header is the toggle.
+fn foldable(title: &str, open: bool, t: &tok::Theme, toggle: fn(&mut App), body: Vec<El>) -> El {
+    let header = row()
+        .w_full()
+        .justify_between()
+        .items_center()
+        .key(format!("fold-{title}"))
+        .role("button")
+        .label(format!("{} {title}", if open { "Hide" } else { "Show" }))
+        .focusable(true)
+        .on_press(toggle)
+        .child(text(title.to_uppercase()).font(type_::SECTION).color(t.text_secondary))
+        .child(text(if open { "▾ hide" } else { "▸ show" }).font(type_::LABEL).color(t.text_secondary));
+    let mut c = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .padding(12.0)
+        .radius(10.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .key(format!("section-{title}"))
+        .child(header);
+    if open {
+        c = c.children(body);
+    }
+    c
 }
 
 fn button(k: &Kit, l: &str, v: ButtonVariant, f: impl Fn(&mut App) + 'static) -> El {
@@ -78,7 +112,6 @@ fn mode_color(m: ModeKind) -> Color {
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
-    let _ = cx;
     let t = tok::theme(s.dark);
     let k = Kit::neutral(s.dark);
     let p = Palette::new(s.dark);
@@ -88,9 +121,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .min_h(0.0)
         .gap(12.0)
         .padding(12.0)
-        .child(controls(s, &k, &t).w(250.0))
-        .child(centre(s, &k, &t, &p).grow(1.0).min_w(0.0))
-        .child(side(s, &k, &t).w(330.0));
+        .child(controls(s, &k, &t))
+        .child(centre(s, &k, &t, &p, cx.layout_size("rig-box").map(|z| z[0])))
+        .child(side(s, &k, &t));
     col().w_full().h_full().fill(t.bg).child(top_bar(s, &k, &t)).child(body)
 }
 
@@ -215,14 +248,19 @@ fn controls(s: &App, k: &Kit, t: &tok::Theme) -> El {
             })
             .build(k),
     );
-    col()
-        .gap(12.0)
-        .min_h(0.0)
-        .scroll(rune::ScrollSpec::default())
-        .child(section("Run", k, t, run))
-        .child(section("Setup", k, t, setup))
-        .child(section("Manual", k, t, vec![jog, push, cart_ref]))
-        .child(section("LQR", k, t, lqr_panel(s, k, t)))
+    let lqr = if s.show_lqr { lqr_panel(s, k, t) } else { vec![] };
+    scroller(
+        "col-controls",
+        k,
+        col()
+            .w(262.0)
+            .gap(12.0)
+            .pr(12.0)
+            .child(section("Run", k, t, run))
+            .child(section("Setup", k, t, setup))
+            .child(section("Manual", k, t, vec![jog, push, cart_ref]))
+            .child(foldable("LQR tuning", s.show_lqr, t, |s: &mut App| s.show_lqr = !s.show_lqr, lqr)),
+    )
 }
 
 fn lqr_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
@@ -285,11 +323,13 @@ fn lqr_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
     v
 }
 
-fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette) -> El {
+fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette, box_w: Option<f32>) -> El {
     let last = s.client.last.as_ref();
     let (x, th, pwm) = last.map(|t| (t.x, t.theta, t.pwm)).unwrap_or((0.0, std::f64::consts::PI, 0.0));
     // The rig at a fixed pixel size so the part labels can be placed exactly.
-    const RIG_H: f32 = 500.0;
+    // Scale the drawing to the column width (measured last frame), at most 500 px tall.
+    #[allow(non_snake_case)]
+    let RIG_H: f32 = box_w.map(|w| ((w - 8.0) * draw::SCENE_H / draw::SCENE_W).clamp(260.0, 500.0)).unwrap_or(500.0);
     let rig_w = RIG_H * draw::SCENE_W / draw::SCENE_H;
     let k_px = RIG_H / draw::SCENE_H;
     let st = s.client.status.as_ref();
@@ -336,7 +376,7 @@ fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette) -> El {
                 .child(text(msg).font(type_::LABEL).color(ink(AMBER, s.dark))),
         );
     }
-    let rig = el().w_full().h(RIG_H).center().child(stage);
+    let rig = el().w_full().h(RIG_H).center().key("rig-box").child(stage);
     let mut legend = row().gap(16.0).child(label("estimate (what the controller sees)", t.text_secondary));
     if s.truth.is_some() {
         legend = legend.child(label("ghost: twin ground truth", ink(p.ghost, s.dark)));
@@ -354,7 +394,7 @@ fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette) -> El {
     };
     let w = s.window_s;
     let plot = |title: &str, color: Color, range: Option<(f64, f64)>, f: fn(&pendulum_core::net::Telemetry) -> f64, unit: &str, reference: Option<f64>| -> El {
-        let (shape, (lo, hi)) = draw::plot(p, &s.client, w, range, color, f, reference);
+        let (shape, _range) = draw::plot(p, &s.client, w, range, color, f, reference);
         let now = last.map(f).unwrap_or(0.0);
         col()
             .w_full()
@@ -364,7 +404,7 @@ fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette) -> El {
                     .w_full()
                     .justify_between()
                     .child(label(title, ink(color, s.dark)))
-                    .child(text(format!("{now:+.2} {unit}   [{lo:.1} … {hi:.1}]")).font(MONO).color(t.text_secondary)),
+                    .child(text(format!("{now:+.2} {unit}")).font(MONO).color(t.text_secondary)),
             )
             .child(canvas(shape).w_full().h(70.0))
     };
@@ -389,11 +429,13 @@ fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette) -> El {
             plot("motor PWM", draw::rgb(230, 90, 160), Some((-1000.0, 1000.0)), pw, "", None),
             plot("rod energy (0 upright, −2 hanging)", draw::rgb(120, 220, 140), Some((-2.2, 0.4)), en, "", Some(0.0)),
         ));
-    let _ = k;
-    col()
+    scroller(
+        "col-centre",
+        k,
+        col()
+        .grow(1.0)
+        .min_w(0.0)
         .gap(12.0)
-        .min_h(0.0)
-        .scroll(rune::ScrollSpec::default())
         .child(
             col()
                 .w_full()
@@ -406,17 +448,39 @@ fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette) -> El {
                 .child(legend)
                 .child(readout),
         )
-        .child(plots)
+        .child(plots),
+    )
 }
 
 fn side(s: &App, k: &Kit, t: &tok::Theme) -> El {
-    let mut c = col().gap(12.0).min_h(0.0).scroll(rune::ScrollSpec::default());
+    // Top part scrolls; the event log keeps a fixed slot at the bottom so it is always visible.
+    let mut upper = col().w_full().gap(12.0).pr(12.0);
     if s.source == 0 {
-        c = c.child(section("Digital twin", k, t, twin_panel(s, k, t)));
+        upper = upper.child(section("Digital twin", k, t, twin_panel(s, k, t)));
+        let physics = if s.show_physics { physics_panel(s, k, t) } else { vec![] };
+        upper = upper.child(foldable("Hidden physics", s.show_physics, t, |s: &mut App| s.show_physics = !s.show_physics, physics));
     } else {
-        c = c.child(section("Connection", k, t, conn_panel(s, t)));
+        upper = upper.child(section("Connection", k, t, conn_panel(s, t)));
     }
-    c.child(section("Calibration", k, t, calibration_panel(s, t))).child(section("Events", k, t, events(s, t)))
+    upper = upper.child(section("Calibration", k, t, calibration_panel(s, t)));
+    let log = col()
+        .w_full()
+        .h(230.0)
+        .gap(8.0)
+        .padding(12.0)
+        .radius(10.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .key("section-Events")
+        .child(text("EVENTS (newest first)").font(type_::SECTION).color(t.text_secondary))
+        .child(scroller("events-list", k, col().w_full().grow(1.0).gap(4.0).pr(10.0).children(events(s, t))));
+    col()
+        .w(342.0)
+        .h_full()
+        .min_h(0.0)
+        .gap(12.0)
+        .child(scroller("col-side", k, col().w_full().grow(1.0).child(upper)))
+        .child(log)
 }
 
 fn scaled(t: &tok::Theme, key: &str, labeltxt: &str, value: f64, range: std::ops::RangeInclusive<f32>, shown: String, k: &Kit, set: fn(&mut TwinParams, f64)) -> El {
@@ -441,8 +505,6 @@ fn scaled(t: &tok::Theme, key: &str, labeltxt: &str, value: f64, range: std::ops
 }
 
 fn twin_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
-    let d = TwinParams::default();
-    let p = &s.twin;
     let mut v = vec![label(
         "The same control engine as on the Pi, talking byte-for-byte to an emulated ACROME board. Change the hidden physics below, then Calibrate to see what the controller identifies.",
         t.text_secondary,
@@ -483,6 +545,28 @@ fn twin_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
                 }
             })),
     );
+    if let Some(tv) = &s.truth {
+        v.push(
+            text(format!(
+                "truth: x {:+.1} mm  θ {:+.2}°  E {:+.3}\nangle-zero drift {:+.1} mrad  end-stop hits {}",
+                tv.state.x * 1e3,
+                pendulum_core::model::wrap_pi(tv.state.theta).to_degrees(),
+                tv.energy,
+                tv.angle_drift * 1e3,
+                tv.endstop_hits
+            ))
+            .font(MONO)
+            .color(t.text_secondary)
+            .wrap(),
+        );
+    }
+    v
+}
+
+fn physics_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
+    let d = TwinParams::default();
+    let p = &s.twin;
+    let mut v = vec![label("Changes apply live. Recalibrate after big changes.", t.text_secondary).wrap()];
     v.push(scaled(t, "tw-gain", "Actuator force", p.plant.force_per_pwm / d.plant.force_per_pwm, 0.5..=1.5, format!("{:.4} N/PWM", p.plant.force_per_pwm), k, |p, x| p.plant.force_per_pwm = x * TwinParams::default().plant.force_per_pwm));
     v.push(scaled(t, "tw-fric", "Cart Coulomb friction", p.plant.fc_pos / d.plant.fc_pos, 0.0..=3.0, format!("{:.2} / {:.2} N", p.plant.fc_pos, p.plant.fc_neg), k, |p, x| {
         let d = TwinParams::default().plant;
@@ -501,21 +585,6 @@ fn twin_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
     v.push(scaled(t, "tw-delay", "Angle sensor delay", p.angle.delay * 1e3, 0.0..=40.0, format!("{:.1} ms", p.angle.delay * 1e3), k, |p, x| p.angle.delay = x * 1e-3));
     v.push(scaled(t, "tw-dist", "Drive vibration", p.rod_disturbance, 0.0..=10.0, format!("{:.1} rad/s²", p.rod_disturbance), k, |p, x| p.rod_disturbance = x));
     v.push(scaled(t, "tw-drop", "Lost replies", p.board.drop_prob * 100.0, 0.0..=10.0, format!("{:.1} %", p.board.drop_prob * 100.0), k, |p, x| p.board.drop_prob = x / 100.0));
-    if let Some(tv) = &s.truth {
-        v.push(
-            text(format!(
-                "truth: x {:+.1} mm  θ {:+.2}°  E {:+.3}\nangle-zero drift {:+.1} mrad  end-stop hits {}",
-                tv.state.x * 1e3,
-                pendulum_core::model::wrap_pi(tv.state.theta).to_degrees(),
-                tv.energy,
-                tv.angle_drift * 1e3,
-                tv.endstop_hits
-            ))
-            .font(MONO)
-            .color(t.text_secondary)
-            .wrap(),
-        );
-    }
     v
 }
 

@@ -38,6 +38,9 @@ pub struct App {
     /// Twin parameters at the time of the last calibration (for the comparison table).
     pub calibrated_against: Option<TwinParams>,
     pub demo: Option<&'static str>,
+    /// Collapsible panels (closed by default so the common controls fit on screen).
+    pub show_lqr: bool,
+    pub show_physics: bool,
 }
 
 impl Default for App {
@@ -60,6 +63,8 @@ impl Default for App {
             window_s: 10.0,
             calibrated_against: None,
             demo: None,
+            show_lqr: false,
+            show_physics: false,
         }
     }
 }
