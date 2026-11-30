@@ -24,7 +24,7 @@ use crate::config::{Calibration, CalibrationConfig, RailConfig, SensorConfig};
 use crate::control::CartPositioner;
 use crate::model::{wrap_pi, PlantModel, G};
 use serde::{Deserialize, Serialize};
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CalKind {
@@ -631,7 +631,7 @@ impl Calibrator {
                 // Ramp the amplitude (up to 2x) so high-friction units still get the rod going.
                 let a = (self.cfg.excite_pwm * (1.0 + 0.15 * el / period)).min(2.0 * self.cfg.excite_pwm);
                 let drive = (w * el).sin();
-                let pwm = a * drive + self.extra * (5.0 * drive).clamp(-1.0, 1.0) + 0.3 * pos.step(&model, x, self.vel, 0.0);
+                let pwm = a * drive + 0.3 * pos.step(&model, x, self.vel, 0.0);
                 self.run(pwm, true)
             }
             Phase::RodFree => {
@@ -819,32 +819,18 @@ impl Calibrator {
         if r2 < 0.95 {
             return Err(format!("poor fit (force/pwm {g:.4}, viscous {b:.1}, R² {r2:.2})"));
         }
-        // Position data separate force, drag and lag poorly, and a driver that does not behave like
-        // the model bends all three. Far from the known machine, swing-up and balance do better with
-        // the nominal dynamics plus the one thing that is measured well: the PWM lost to friction.
-        let trusted = (0.028..0.055).contains(&g) && (24.0..60.0).contains(&b) && (0.018..0.06).contains(&tau);
-        if trusted {
-            model.force_per_pwm = g;
-            model.b_cart = b;
-            model.fc_pos = fp;
-            model.fc_neg = fn_;
-            model.f_static = (g * brk).max(fp.max(fn_));
-            model.act_tau = tau;
-        } else {
-            let lost = |f: f64| (f / g).clamp(0.0, 250.0) * nom.force_per_pwm;
-            model.fc_pos = lost(fp);
-            model.fc_neg = lost(fn_);
-            model.f_static = nom.f_static.max(model.fc_pos).max(model.fc_neg);
-            self.report.warnings.push(format!(
-                "unusual cart fit ({g:.4} N/PWM, viscous {b:.1} N·s/m, lag {:.1} ms): kept the nominal force, drag and lag, \
-                 used only the measured friction ({:.0}/{:.0} PWM)",
-                tau * 1e3, fp / g, fn_ / g
-            ));
+        if !(0.2..3.0).contains(&(g / nom.force_per_pwm)) || !(4.0..150.0).contains(&b) {
+            return Err(format!("implausible fit (force/pwm {g:.4}, viscous {b:.1}, R² {r2:.2})"));
         }
+        model.force_per_pwm = g;
+        model.b_cart = b;
+        model.fc_pos = fp;
+        model.fc_neg = fn_;
+        model.f_static = (g * brk).max(fp.max(fn_));
+        model.act_tau = tau;
         self.report.cart_r2 = Some(r2);
         self.report.notes.push(format!(
-            "{}: {g:.4} N/PWM, viscous {b:.1} N·s/m, Coulomb +{fp:.2}/-{fn_:.2} N, lag {:.1} ms, worst error {:.1} mm (R² {r2:.3})",
-            if trusted { "cart" } else { "cart fit (not used)" },
+            "cart: {g:.4} N/PWM, viscous {b:.1} N·s/m, Coulomb +{fp:.2}/-{fn_:.2} N, lag {:.1} ms, worst error {:.1} mm (R² {r2:.3})",
             tau * 1e3, worst * 1e3
         ));
         Ok(())
@@ -959,55 +945,56 @@ impl Calibrator {
             model.b_pivot
         ));
 
-        // --- Angle sign from the forced response during excitation.
-        let (e0, e1) = (self.excite_range.0, self.free_range.0 + 200);
-        let seg = &self.log[e0..e1.min(self.log.len())];
+        // --- Angle sign: how the rod answers the measured cart acceleration, over the pulses and the
+        // excitation. Short windows from measured initial states, full pendulum equation, so large or
+        // left-over swings do not matter: φ'' = -w0²·sinφ - 2σ·φ' ± κ·ẍ·cosφ.
+        let e0 = if self.cart_id_range.0 > 0 { self.cart_id_range.0 } else { self.excite_range.0 };
+        let seg = &self.log[e0..(self.free_range.0 + 200).min(self.log.len())];
         let ts: Vec<f64> = seg.iter().map(|s| s.t).collect();
         let xs: Vec<f64> = seg.iter().map(|s| self.x_of(s.counts)).collect();
         let (_, acc) = sg_derivs(&ts, &xs, 7);
+        let mut meas: Vec<f64> = seg.iter().map(|s| phi_of(s.raw)).collect();
+        let late = (self.nominal.angle_delay / 0.004).round() as usize;
+        meas.drain(..late.min(meas.len()));
+        let (w_meas, _) = sg_derivs(&ts[..meas.len()], &meas, 7);
         let kappa = w0 * w0 / G;
-        // Forced response φ_f'' = -w0² φ_f - 2σ φ_f' + κ ẍ from rest.
-        let mut pf = vec![0.0; seg.len()];
-        let (mut p, mut pd) = (0.0, 0.0);
-        for k in 1..seg.len() {
-            let h = ts[k] - ts[k - 1];
-            let sub = 4;
-            for _ in 0..sub {
-                let hh = h / sub as f64;
-                let pdd = -w0 * w0 * p - 2.0 * sigma * pd + kappa * acc[k];
-                pd += hh * pdd;
-                p += hh * pd;
-            }
-            pf[k] = p;
-        }
-        // Regress measured φ on [φ_f, e^{-σt}cos, e^{-σt}sin, 1].
-        let meas: Vec<f64> = seg.iter().map(|s| phi_of(s.raw)).collect();
-        let mut ata = [[0.0; 4]; 4];
-        let mut atb = [0.0; 4];
-        for k in 0..seg.len() {
-            let tt = ts[k] - ts[0];
-            let e = (-sigma * tt).exp();
-            let row = [pf[k], e * (w0 * tt).cos(), e * (w0 * tt).sin(), 1.0];
-            for i in 0..4 {
-                for j in 0..4 {
-                    ata[i][j] += row[i] * row[j];
+        const WIN: usize = 100;
+        let (mut num, mut den) = (0.0, 0.0);
+        let mut k0 = 10;
+        while k0 + WIN + 10 < meas.len() {
+            let sim = |u: f64| {
+                let (mut p, mut pd) = (meas[k0], w_meas[k0]);
+                let mut out = [0.0; WIN];
+                for (n, o) in out.iter_mut().enumerate() {
+                    *o = p;
+                    let k = k0 + n;
+                    let hh = (ts[k + 1] - ts[k]) / 4.0;
+                    for _ in 0..4 {
+                        pd += hh * (-w0 * w0 * p.sin() - 2.0 * sigma * pd + u * kappa * acc[k] * p.cos());
+                        p += hh * pd;
+                    }
                 }
-                atb[i] += row[i] * meas[k];
+                out
+            };
+            let (free, pushed) = (sim(0.0), sim(1.0));
+            let pulled = sim(-1.0);
+            for n in 0..WIN {
+                let d = 0.5 * (pushed[n] - pulled[n]);
+                num += (meas[k0 + n] - free[n]) * d;
+                den += d * d;
             }
+            k0 += WIN / 2;
         }
-        let coef = solve4(ata, atb).ok_or("singular sign regression")?;
-        let gain = coef[0];
-        if gain.abs() < 0.3 {
-            self.report.warnings.push(format!(
-                "angle-sign regression is weak (gain {gain:.2}); verify the sign by tilting the rod by hand"
+        let gain = if den > 0.0 { num / den } else { 0.0 };
+        self.report.notes.push(format!("angle sign {:+} (forced-response gain {gain:.2}, ideal ±1)", gain.signum()));
+        // A wrong sign makes every controller push the wrong way, into the end blocks.
+        if !(0.5..2.0).contains(&gain.abs()) {
+            return Err(format!(
+                "the direction of the angle sensor is not clear (forced-response gain {gain:.2}, must be 0.5 to 2); \
+                 check the sensor and that the cart moves during identification"
             ));
         }
-        self.sensors.angle_sign = if gain >= 0.0 { 1.0 } else { -1.0 };
-        self.report.notes.push(format!(
-            "angle sign {:+} (forced-response gain {:.2}, ideal ±1)",
-            self.sensors.angle_sign, gain
-        ));
-        let _ = PI;
+        self.sensors.angle_sign = gain.signum();
         Ok(())
     }
 }
@@ -1074,12 +1061,6 @@ fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
     let m = nalgebra::Matrix3::from_fn(|i, j| a[i][j]);
     let r = m.lu().solve(&nalgebra::Vector3::from(b))?;
     Some([r[0], r[1], r[2]])
-}
-
-fn solve4(a: [[f64; 4]; 4], b: [f64; 4]) -> Option<[f64; 4]> {
-    let m = nalgebra::Matrix4::from_fn(|i, j| a[i][j]);
-    let r = m.lu().solve(&nalgebra::Vector4::from(b))?;
-    Some([r[0], r[1], r[2], r[3]])
 }
 
 /// Minimise `f` from `x0` (Nelder-Mead).

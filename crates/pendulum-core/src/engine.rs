@@ -624,6 +624,13 @@ impl Engine {
                 (damp_hanging(&model, s, 2.0), true)
             }
             Mode::SwingUp => {
+                // Brake while there is still rail: where would the cart stop at ~6 m/s²?
+                let x_stop = s[0] + s[2] * s[2].abs() / (2.0 * 6.0);
+                if x_stop.abs() > lim - 0.02 {
+                    self.event(Level::Warn, "swing-up too close to the end: re-centring");
+                    self.set_mode(Mode::Recover);
+                    return (self.recover_step(s), true);
+                }
                 if self.swing.can_catch(&model, s) {
                     if let Some(b) = &mut self.balance {
                         b.reset_at(s[0]);

@@ -19,7 +19,7 @@ swap_fields = false
 
 [rail]
 travel_m = 0.658
-hard_limit_m = 0.3
+hard_limit_m = 0.279
 swing_limit_m = 0.2
 
 [model]
@@ -56,9 +56,9 @@ pwm_limit = 1000.0
 
 [swingup]
 k_energy = 60.0
-a_max = 12.0
-k_x = 12.0
-k_v = 3.0
+a_max = 4.0
+k_x = 3.0
+k_v = 0.7
 edge_stiffening = 3.0
 energy_margin = 0.02
 catch_angle = 0.6

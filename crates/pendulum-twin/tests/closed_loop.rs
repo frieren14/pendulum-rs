@@ -467,23 +467,6 @@ fn stiff_cart_is_identified() {
     }
 }
 
-/// A cart fit far from the known machine (like 0.013 N/PWM, lag 4 ms on the real unit, where swing-up
-/// then could not get the rod up) must not reach the controllers; its friction must.
-#[test]
-fn unusual_cart_fit_is_not_used() {
-    let mut p = TwinParams::default();
-    friction(&mut p, 6.0);
-    p.plant.act_tau *= 0.15;
-    p.encoder.flicker = 0.7;
-    let mut r = rig(p);
-    let rep = r.calibrate();
-    print_report(&rep);
-    assert!(rep.ok && rep.warnings.iter().any(|w| w.contains("unusual cart fit")), "{} {:?}", rep.message, rep.warnings);
-    let (m, nom) = (rep.calibration.unwrap().model, pendulum_core::PlantModel::default());
-    assert_eq!((m.force_per_pwm, m.b_cart, m.act_tau), (nom.force_per_pwm, nom.b_cart, nom.act_tau));
-    assert!((m.fc_pos - 6.0).abs() < 1.0 && (m.fc_neg - 6.0).abs() < 1.0, "{} {}", m.fc_pos, m.fc_neg);
-}
-
 /// A stiff but otherwise normal cart must get up and balance most of the time (it may drop and retry).
 #[test]
 fn stiff_cart_swings_up_after_calibration() {
@@ -501,17 +484,50 @@ fn stiff_cart_swings_up_after_calibration() {
     assert!(balanced > 250, "balanced only {:.0} s of 40", balanced as f64 * 0.1);
 }
 
-/// The model calibration saved for the real unit (0.0132 N/PWM, 8.3 N·s/m, lag 4 ms) must be refused
-/// by the same rule: check that it really cannot swing a normal rig up.
+/// The real unit as calibrated: light, fast, 160 PWM lost to friction.
+fn light_rig(seed: u64) -> TwinParams {
+    let mut p = TwinParams::default();
+    let m = &mut p.plant;
+    (m.force_per_pwm, m.b_cart, m.fc_pos, m.fc_neg, m.f_static, m.act_tau) = (0.0136, 8.6, 2.2, 2.29, 2.53, 0.0038);
+    p.encoder.flicker = 0.7;
+    p.seed = seed;
+    p.angle.sign = if seed % 2 == 0 { 1.0 } else { -1.0 };
+    p.encoder.sign = if seed % 3 == 0 { 1.0 } else { -1.0 };
+    p
+}
+
+/// Big rod swings during calibration used to give the wrong angle sign (4 of 12 units like this
+/// one): the controllers then push the wrong way, into the end blocks.
 #[test]
-fn real_unit_bad_model_cannot_swing_up() {
-    let mut r = rig(TwinParams::default());
-    let mut m = r.calibrate().calibration.unwrap().model;
-    (m.force_per_pwm, m.b_cart, m.fc_pos, m.fc_neg, m.act_tau) = (0.013222, 8.317, 2.16, 2.262, 0.00406);
-    r.cmd.send(Command::SetModel { model: m }).unwrap();
-    r.cmd.send(Command::SwingUp).unwrap();
-    for _ in 0..200 {
-        r.run(0.1);
-        assert_ne!(r.mode(), ModeKind::Balance);
+fn angle_sign_is_right_on_a_light_rig() {
+    for seed in 1..=12 {
+        let p = light_rig(seed);
+        let mut r = rig(p);
+        let rep = r.calibrate();
+        assert!(rep.ok, "seed {seed}: {}", rep.message);
+        assert_eq!(rep.calibration.unwrap().sensors.angle_sign, p.angle.sign, "seed {seed}");
+    }
+}
+
+/// Swing-up on the real unit's model with deploy/pendulum.toml: up, stays up, never touches an end.
+#[test]
+fn light_rig_swings_up_without_touching_the_ends() {
+    let cfg: Config = Config::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/pendulum.toml"))).unwrap();
+    for seed in 1..=6 {
+        for gain in [0.85, 1.0, 1.15] {
+            let mut p = light_rig(seed);
+            p.plant.force_per_pwm *= gain;
+            let mut r = rig_cfg(p, cfg.clone());
+            assert!(r.calibrate().ok);
+            let hits = r.twin.lock().unwrap().view().endstop_hits;
+            r.cmd.send(Command::SwingUp).unwrap();
+            let mut balanced = 0;
+            for _ in 0..300 {
+                r.run(0.1);
+                balanced += (r.mode() == ModeKind::Balance) as u32;
+            }
+            assert_eq!(r.twin.lock().unwrap().view().endstop_hits, hits, "seed {seed} gain {gain}: touched an end");
+            assert!(balanced > 200, "seed {seed} gain {gain}: balanced only {:.0} s of 30", balanced as f64 * 0.1);
+        }
     }
 }
