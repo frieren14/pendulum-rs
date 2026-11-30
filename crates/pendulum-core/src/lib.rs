@@ -15,9 +15,6 @@ pub mod model;
 pub mod net;
 pub mod protocol;
 
-/// Git commit this was built from ("-dirty" = with uncommitted changes).
-pub const BUILD: &str = env!("PENDULUM_BUILD");
-
 pub use config::Config;
 pub use engine::Engine;
 pub use model::PlantModel;

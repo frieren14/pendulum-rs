@@ -137,9 +137,6 @@ impl Twin {
                 raw = cpr - 1.0;
             }
         }
-        if a.wrap_glitch > 0.0 && (raw < a.wrap_glitch || raw > cpr - a.wrap_glitch) {
-            raw = (cpr * self.rng.uniform()).floor();
-        }
         let e = self.phys.p.encoder;
         let flicker = if self.enabled && e.flicker > 0.0 { e.flicker * (2.0 * self.rng.uniform() - 1.0) } else { 0.0 };
         let counts = (e.sign * self.phys.s.x * e.counts_per_m + flicker).round() as i64 + self.enc_offset;

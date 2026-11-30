@@ -245,12 +245,11 @@ GUI fades the cart and shows a banner until then.
 3. **Range**: drives at PWM 300 into the − end stop and then the + end stop, detecting the stall.
    This gives the travel in counts, counts/m, and the centre.
 4. **Centre**: moves to the middle.
-5. **Starting force**: slow PWM ramp each way; a stiff cart gets stronger pulses in the next two steps.
-6. **Cart identification**: ten PWM pulses with re-centring; fits actuator gain, lag, viscous and
+5. **Cart identification**: ten PWM pulses with re-centring; fits actuator gain, lag, viscous and
    Coulomb friction.
-7. **Rod excitation**: shakes the cart at the rod's resonance until the swing grows (this also gives
+6. **Rod excitation**: shakes the cart at the rod's resonance until the swing grows (this also gives
    the angle sensor's sign).
-8. **Free swing**: holds the cart for 6 s and fits the rod's natural frequency and damping.
+7. **Free swing**: holds the cart for 6 s and fits the rod's natural frequency and damping.
 
 The result is applied immediately (the LQR is redesigned for the identified model) and saved to
 `calibration.file`. It survives restarts, but **homing does not**: run **Home** after every

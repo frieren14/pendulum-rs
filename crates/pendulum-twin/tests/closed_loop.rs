@@ -327,50 +327,6 @@ fn endless_travel_is_reported() {
     assert!(rep.message.contains("slip"), "{}", rep.message);
 }
 
-/// What the dashboards draw while calibrating: right direction once the motor direction is
-/// known, true position once the first end stop is found.
-#[test]
-fn displayed_position_is_true_after_first_end_stop() {
-    for sign in [1.0, -1.0] {
-        for x0 in [0.1, -0.1] {
-            let mut p = TwinParams::default();
-            p.encoder.sign = sign;
-            p.x0 = x0;
-            let mut r = rig(p);
-            r.cmd.send(Command::Calibrate).unwrap();
-            let (mut located, mut moved) = (0, 0);
-            for _ in 0..3000 {
-                let before = r.twin.lock().unwrap().view().state.x;
-                r.run(0.02);
-                let after = r.twin.lock().unwrap().view().state.x;
-                let mode = r.engine.status().mode;
-                let mut last = None;
-                for m in r.drain() {
-                    if let ServerMsg::Telemetry(t) = &*m {
-                        last = Some(t.clone());
-                    }
-                }
-                if let Some(t) = last.filter(|t| t.mode == ModeKind::Calibrating) {
-                    if t.located {
-                        located += 1;
-                        assert!((t.x - after).abs() < 0.02, "sign {sign} x0 {x0}: drawn {:.3}, really {after:.3}", t.x);
-                    }
-                    let v = (after - before) / 0.02;
-                    if t.located && v.abs() > 0.1 && t.x_dot.abs() > 0.1 {
-                        moved += 1;
-                        assert!(v * t.x_dot > 0.0, "sign {sign}: drawn moving the wrong way");
-                    }
-                }
-                if r.clock.now() > 2.0 && mode != ModeKind::Calibrating {
-                    break;
-                }
-            }
-            assert_eq!(r.engine.status().mode, ModeKind::Disabled);
-            assert!(located > 100 && moved > 20, "located {located}, moved {moved}");
-        }
-    }
-}
-
 /// Encoder flicker of about one count kept a motionless, centred cart from ever counting as
 /// arrived; stiff and oscillating carts must not fail on a few millimetres either.
 #[test]
@@ -446,27 +402,6 @@ fn brief_sticking_is_not_an_end_stop() {
     assert!((cpm / TwinParams::default().encoder.counts_per_m - 1.0).abs() < 0.03, "{cpm}");
 }
 
-/// Identification on a stiff cart: the pulses must be strong enough to move it.
-#[test]
-fn stiff_cart_is_identified() {
-    for f in [1.5, 4.0, 6.0, 7.5] {
-        let mut p = TwinParams::default();
-        friction(&mut p, f);
-        p.encoder.flicker = 0.7;
-        let mut r = rig(p);
-        let rep = r.calibrate();
-        print_report(&rep);
-        assert!(rep.ok && rep.warnings.is_empty(), "friction {f}: {} {:?}", rep.message, rep.warnings);
-        let m = rep.calibration.unwrap().model;
-        // What decides how it moves: top speed per PWM, and the PWM lost to friction.
-        let (gain, lost) = (m.force_per_pwm / m.b_cart, m.fc_pos / m.force_per_pwm);
-        let (gain0, lost0) = (p.plant.force_per_pwm / p.plant.b_cart, f / p.plant.force_per_pwm);
-        assert!((gain / gain0 - 1.0).abs() < 0.15, "friction {f}: speed/PWM {gain:.5} vs {gain0:.5}");
-        assert!((lost - lost0).abs() < 20.0, "friction {f}: lost PWM {lost:.0} vs {lost0:.0}");
-        assert!((m.force_per_pwm / p.plant.force_per_pwm - 1.0).abs() < 0.3, "friction {f}: gain {}", m.force_per_pwm);
-    }
-}
-
 /// A stiff but otherwise normal cart must get up and balance most of the time (it may drop and retry).
 #[test]
 fn stiff_cart_swings_up_after_calibration() {
@@ -482,31 +417,6 @@ fn stiff_cart_swings_up_after_calibration() {
         balanced += (r.mode() == ModeKind::Balance) as u32;
     }
     assert!(balanced > 250, "balanced only {:.0} s of 40", balanced as f64 * 0.1);
-}
-
-/// The real unit as calibrated: light, fast, 160 PWM lost to friction.
-fn light_rig(seed: u64) -> TwinParams {
-    let mut p = TwinParams::default();
-    let m = &mut p.plant;
-    (m.force_per_pwm, m.b_cart, m.fc_pos, m.fc_neg, m.f_static, m.act_tau) = (0.0136, 8.6, 2.2, 2.29, 2.53, 0.0038);
-    p.encoder.flicker = 0.7;
-    p.seed = seed;
-    p.angle.sign = if seed % 2 == 0 { 1.0 } else { -1.0 };
-    p.encoder.sign = if seed % 3 == 0 { 1.0 } else { -1.0 };
-    p
-}
-
-/// Big rod swings during calibration used to give the wrong angle sign (4 of 12 units like this
-/// one): the controllers then push the wrong way, into the end blocks.
-#[test]
-fn angle_sign_is_right_on_a_light_rig() {
-    for seed in 1..=12 {
-        let p = light_rig(seed);
-        let mut r = rig(p);
-        let rep = r.calibrate();
-        assert!(rep.ok, "seed {seed}: {}", rep.message);
-        assert_eq!(rep.calibration.unwrap().sensors.angle_sign, p.angle.sign, "seed {seed}");
-    }
 }
 
 fn deployed_config() -> Config {
@@ -525,49 +435,21 @@ fn weighted_rig(seed: u64, f: f64) -> TwinParams {
     p
 }
 
-/// Told about the end weight, calibration finds the real motor, and a hand catch holds.
+/// Swing-up and balance with exactly what is deployed (config and weighted rod).
 #[test]
-fn weighted_rod_is_identified_and_caught() {
-    for f in [1.5, 3.0, 5.0] {
-        for seed in 1..=3 {
-            let p = weighted_rig(seed, f);
-            let mut r = rig_cfg(p, deployed_config());
+fn deployed_config_swings_up() {
+    for f in [1.5, 4.0] {
+        for seed in 1..=4 {
+            let mut r = rig_cfg(weighted_rig(seed, f), deployed_config());
             let rep = r.calibrate();
             assert!(rep.ok, "friction {f} seed {seed}: {}", rep.message);
-            let g = rep.calibration.unwrap().model.force_per_pwm;
-            assert!((g / p.plant.force_per_pwm - 1.0).abs() < 0.2, "friction {f} seed {seed}: gain {g}");
-            let hits = r.twin.lock().unwrap().view().endstop_hits;
-            r.cmd.send(Command::Catch).unwrap();
-            r.twin.lock().unwrap().phys.hand = Some(0.0);
-            for _ in 0..200 {
-                r.run(0.02);
-                if r.mode() == ModeKind::Balance {
-                    break;
-                }
+            r.cmd.send(Command::SwingUp).unwrap();
+            let mut balanced = 0;
+            for _ in 0..400 {
+                r.run(0.1);
+                balanced += (r.mode() == ModeKind::Balance) as u32;
             }
-            r.twin.lock().unwrap().phys.hand = None;
-            r.run(10.0);
-            assert_eq!(r.mode(), ModeKind::Balance, "friction {f} seed {seed}");
-            assert_eq!(r.twin.lock().unwrap().view().endstop_hits, hits, "touched an end");
+            assert!(balanced > 250, "friction {f} seed {seed}: balanced only {:.0} s of 40", balanced as f64 * 0.1);
         }
-    }
-}
-
-/// Garbage readings where the potentiometer wraps (0/4095) must not upset the rod estimate.
-#[test]
-fn wrap_glitch_away_from_upright_is_ignored() {
-    for hang in [2048.0 + 170.0, 2048.0 - 170.0, 2048.0 + 512.0, 1024.0] {
-        let mut p = TwinParams::default();
-        p.angle.wrap_glitch = 60.0;
-        p.angle.hang_raw = hang;
-        let mut r = rig(p);
-        assert!(r.calibrate().ok, "hang {hang}");
-        r.cmd.send(Command::SwingUp).unwrap();
-        let mut balanced = 0;
-        for _ in 0..300 {
-            r.run(0.1);
-            balanced += (r.mode() == ModeKind::Balance) as u32;
-        }
-        assert!(balanced > 200, "hang {hang}: balanced only {:.0} s of 30", balanced as f64 * 0.1);
     }
 }

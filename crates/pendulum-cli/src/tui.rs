@@ -257,7 +257,6 @@ mod tests {
                 enabled: true,
                 energy: -0.001,
                 x_ref: 0.0,
-                located: true,
                 loop_dt_ms: 4.0,
                 exchange_ms: 1.7,
                 link_ok: true,

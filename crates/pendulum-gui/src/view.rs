@@ -227,12 +227,12 @@ fn controls(s: &App, k: &Kit, t: &tok::Theme) -> El {
     ];
     let jog = row()
         .gap(6.0)
-        .child(cmd(k, "◀ Jog", ButtonVariant::Outline, Command::Jog { pwm: -250.0 * s.dir(), duration: 0.15 }, live))
-        .child(cmd(k, "Jog ▶", ButtonVariant::Outline, Command::Jog { pwm: 250.0 * s.dir(), duration: 0.15 }, live));
+        .child(cmd(k, "◀ Jog", ButtonVariant::Outline, Command::Jog { pwm: -250.0, duration: 0.15 }, live))
+        .child(cmd(k, "Jog ▶", ButtonVariant::Outline, Command::Jog { pwm: 250.0, duration: 0.15 }, live));
     let push = row()
         .gap(6.0)
-        .child(cmd(k, "◀ Push", ButtonVariant::Outline, Command::Push { pwm: -500.0 * s.dir(), duration: 0.1 }, live))
-        .child(cmd(k, "Push ▶", ButtonVariant::Outline, Command::Push { pwm: 500.0 * s.dir(), duration: 0.1 }, live));
+        .child(cmd(k, "◀ Push", ButtonVariant::Outline, Command::Push { pwm: -500.0, duration: 0.1 }, live))
+        .child(cmd(k, "Push ▶", ButtonVariant::Outline, Command::Push { pwm: 500.0, duration: 0.1 }, live));
     let cart_ref = valued(
         "Cart set-point",
         format!("{:+.0} mm", s.cart_ref * 1000.0),
@@ -259,28 +259,8 @@ fn controls(s: &App, k: &Kit, t: &tok::Theme) -> El {
             .child(section("Run", k, t, run))
             .child(section("Setup", k, t, setup))
             .child(section("Manual", k, t, vec![jog, push, cart_ref]))
-            .child(section("Swing-up settings", k, t, swingup_panel(s, k, t)))
             .child(foldable("LQR tuning", s.show_lqr, t, |s: &mut App| s.show_lqr = !s.show_lqr, lqr)),
     )
-}
-
-/// The swing-up settings the server is using now.
-fn swingup_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
-    let Some(c) = s.client.status.as_ref().map(|x| x.swingup) else {
-        return vec![label("no status yet", t.text_secondary)];
-    };
-    let idle = s.conn.is_some() && s.mode() == ModeKind::Disabled;
-    let set = |l: &'static str, f: fn(pendulum_core::config::SwingUpConfig) -> pendulum_core::config::SwingUpConfig| {
-        Button::new(l).variant(ButtonVariant::Outline).disabled(!idle).on_press(move |s: &mut App| s.set_swingup(f)).build(k)
-    };
-    vec![
-        text(format!("a_max {:.1}  k_x {:.1}  k_v {:.1}\nk_energy {:.0}  pwm_limit {:.0}", c.a_max, c.k_x, c.k_v, c.k_energy, c.pwm_limit)).font(MONO).color(t.text).wrap(),
-        row()
-            .gap(6.0)
-            .child(set("Weighted rod", App::weighted_swingup))
-            .child(set("Defaults", |now| pendulum_core::config::SwingUpConfig { pwm_limit: now.pwm_limit, ..Default::default() })),
-        label("Until the server restarts. Motor must be disabled.", t.text_secondary).wrap(),
-    ]
 }
 
 fn lqr_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
@@ -354,34 +334,25 @@ fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette, box_w: Option<f32>) -> 
     let k_px = RIG_H / draw::SCENE_H;
     let st = s.client.status.as_ref();
     let homed = st.is_some_and(|x| x.homed);
-    let located = last.map_or(homed, |l| l.located);
-    // The flipped view mirrors everything that is measured; numbers keep their sign.
-    let d = s.dir();
-    let (x, th, pwm) = (x * d, th * d, pwm * d);
-    let truth = s.truth.clone().map(|mut t| {
-        t.state.x *= d;
-        t.state.theta *= d;
-        t
-    });
     let marks = draw::RailMarks {
-        homed: located,
+        homed,
         calibrated: st.is_some_and(|x| x.calibrated),
-        x_ref: last.map(|l| l.x_ref * d),
+        x_ref: last.map(|l| l.x_ref),
         hard_limit: 0.30,
         swing_limit: 0.20,
     };
     let mut stage = el()
         .w(rig_w)
         .h(RIG_H)
-        .child(canvas(draw::rig(p, x, th, pwm, truth.as_ref(), s.hand, &marks)).w(rig_w).h(RIG_H).absolute(0.0, 0.0).key("rig"));
-    for (name, at) in draw::part_labels(x, th, located) {
+        .child(canvas(draw::rig(p, x, th, pwm, s.truth.as_ref(), s.hand, &marks)).w(rig_w).h(RIG_H).absolute(0.0, 0.0).key("rig"));
+    for (name, at) in draw::part_labels(x, th, homed) {
         stage = stage.child(
             text(name).font(TextStyle::new(10.0, 500.0)).color(t.text_secondary).absolute(at[0] * k_px, at[1] * k_px),
         );
     }
     for (name, xm, c) in [("−hard", -0.30, RED), ("−swing", -0.20, AMBER), ("centre", 0.0, t.text_secondary), ("+swing", 0.20, AMBER), ("+hard", 0.30, RED)] {
         stage = stage.child(
-            text(name).font(TextStyle::new(9.0, 500.0)).color(ink(c, s.dark)).absolute(draw::scene_x(xm * d) * k_px - 12.0, draw::RAIL_LABEL_Y * k_px),
+            text(name).font(TextStyle::new(9.0, 500.0)).color(ink(c, s.dark)).absolute(draw::scene_x(xm) * k_px - 12.0, draw::RAIL_LABEL_Y * k_px),
         );
     }
     let calibrated = st.is_some_and(|x| x.calibrated);
@@ -389,7 +360,7 @@ fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette, box_w: Option<f32>) -> 
         None
     } else if !calibrated {
         Some("Not calibrated: rod angle and cart position are not trusted. Run Calibrate.")
-    } else if !located {
+    } else if !homed {
         Some("Cart position unknown (encoder is relative): run Home.")
     } else {
         None
@@ -410,7 +381,6 @@ fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette, box_w: Option<f32>) -> 
     if s.truth.is_some() {
         legend = legend.child(label("ghost: twin ground truth", ink(p.ghost, s.dark)));
     }
-    legend = legend.child(button(k, if s.flip { "Unflip view" } else { "Flip view" }, ButtonVariant::Ghost, |s: &mut App| s.flip = !s.flip));
     let readout = match last {
         Some(tl) => row()
             .gap(18.0)
@@ -484,13 +454,13 @@ fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette, box_w: Option<f32>) -> 
 
 fn side(s: &App, k: &Kit, t: &tok::Theme) -> El {
     // Top part scrolls; the event log keeps a fixed slot at the bottom so it is always visible.
-    let mut upper = col().w_full().gap(12.0).pr(12.0).child(section("Versions", k, t, versions_panel(s, t)));
+    let mut upper = col().w_full().gap(12.0).pr(12.0);
     if s.source == 0 {
         upper = upper.child(section("Digital twin", k, t, twin_panel(s, k, t)));
         let physics = if s.show_physics { physics_panel(s, k, t) } else { vec![] };
         upper = upper.child(foldable("Hidden physics", s.show_physics, t, |s: &mut App| s.show_physics = !s.show_physics, physics));
     } else {
-        upper = upper.child(section("Connection", k, t, conn_panel(s, k, t)));
+        upper = upper.child(section("Connection", k, t, conn_panel(s, t)));
     }
     upper = upper.child(section("Calibration", k, t, calibration_panel(s, t)));
     let log = col()
@@ -551,12 +521,12 @@ fn twin_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
             .gap(6.0)
             .child(button(k, "◀ Tap rod", ButtonVariant::Outline, |s: &mut App| {
                 if let Some(c) = &s.conn {
-                    c.poke(External::TipForce { force: -1.5 * s.dir(), until: 0.05 })
+                    c.poke(External::TipForce { force: -1.5, until: 0.05 })
                 }
             }))
             .child(button(k, "Tap rod ▶", ButtonVariant::Outline, |s: &mut App| {
                 if let Some(c) = &s.conn {
-                    c.poke(External::TipForce { force: 1.5 * s.dir(), until: 0.05 })
+                    c.poke(External::TipForce { force: 1.5, until: 0.05 })
                 }
             })),
     );
@@ -618,33 +588,7 @@ fn physics_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
     v
 }
 
-/// Build id in "pendulum-server 0.1.0 (abc1234)"; servers before this feature have none.
-fn build_of(server: &str) -> Option<&str> {
-    server.strip_suffix(')')?.rsplit_once('(').map(|x| x.1)
-}
-
-fn versions_panel(s: &App, t: &tok::Theme) -> Vec<El> {
-    let gui = pendulum_core::BUILD;
-    let line = |x: String| text(x).font(MONO).color(t.text).wrap();
-    let mut v = vec![line(format!("GUI     {} ({gui})", env!("CARGO_PKG_VERSION")))];
-    if s.source != 1 || s.conn.is_none() {
-        return v;
-    }
-    match &s.client.server {
-        None => v.push(line("server  waiting…".into())),
-        Some(sv) => {
-            v.push(line(format!("server  {}", sv.strip_prefix("pendulum-server ").unwrap_or(sv))));
-            match build_of(sv) {
-                None => v.push(label("⚠ The server reports no build id: it is an older build. Redeploy it.", ink(AMBER, s.dark)).wrap()),
-                Some(b) if b != gui => v.push(label("⚠ The server and the GUI are different builds.", ink(AMBER, s.dark)).wrap()),
-                Some(_) => {}
-            }
-        }
-    }
-    v
-}
-
-fn conn_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
+fn conn_panel(s: &App, t: &tok::Theme) -> Vec<El> {
     let mut v = vec![];
     match (&s.conn, &s.client.status) {
         (Some(c), Some(st)) => {
@@ -662,14 +606,6 @@ fn conn_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
                 .color(t.text_secondary)
                 .wrap(),
             );
-            v.push(
-                Button::new("Simulate this rig")
-                    .variant(ButtonVariant::Outline)
-                    .disabled(s.rig_physics().is_none())
-                    .on_press(|s: &mut App| s.simulate_rig())
-                    .build(k),
-            );
-            v.push(label("Switches to the simulation with this rig's calibrated physics. Needs a calibrated rig with the motor disabled.", t.text_secondary).wrap());
         }
         (Some(c), None) => v.push(label(format!("{} — waiting for status…", c.session().describe()), t.text_secondary)),
         _ => v.push(label("Not connected. Start pendulum-server on the Pi (deploy/deploy.sh) and connect to it.", t.text_secondary).wrap()),
@@ -746,16 +682,4 @@ fn events(s: &App, t: &tok::Theme) -> Vec<El> {
         v.push(label("—", t.text_secondary));
     }
     v
-}
-
-#[cfg(test)]
-mod tests {
-    use super::build_of;
-
-    #[test]
-    fn server_build_id() {
-        assert_eq!(build_of("pendulum-server 0.1.0 (cae0b5b)"), Some("cae0b5b"));
-        assert_eq!(build_of("pendulum-server 0.1.0 (cae0b5b-dirty)"), Some("cae0b5b-dirty"));
-        assert_eq!(build_of("pendulum-server 0.1.0"), None);
-    }
 }

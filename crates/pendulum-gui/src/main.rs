@@ -12,7 +12,7 @@ mod view;
 
 use conn::Conn;
 use pendulum_core::client::ClientState;
-use pendulum_core::config::{LqrConfig, SwingUpConfig};
+use pendulum_core::config::LqrConfig;
 use pendulum_core::net::{Command, ModeKind};
 use pendulum_twin::{TwinParams, TwinView};
 use rune::{AppSpec, KeyEvent, Tx, Waker};
@@ -40,8 +40,6 @@ pub struct App {
     pub demo: Option<&'static str>,
     /// Collapsible panels (closed by default so the common controls fit on screen).
     pub show_lqr: bool,
-    /// Draw +x to the left (display and jog/push arrows only).
-    pub flip: bool,
     pub show_physics: bool,
 }
 
@@ -66,7 +64,6 @@ impl Default for App {
             calibrated_against: None,
             demo: None,
             show_lqr: false,
-            flip: false,
             show_physics: false,
         }
     }
@@ -94,42 +91,6 @@ impl App {
         self.conn = Some(Conn::start_sim(self.twin));
     }
 
-    /// Swing-up settings for the rod with an end weight (from simulation).
-    pub fn weighted_swingup(now: SwingUpConfig) -> SwingUpConfig {
-        SwingUpConfig { a_max: 6.0, k_x: 6.0, k_v: 0.0, ..now }
-    }
-
-    /// Change the running swing-up settings (motor off only; lost when the server restarts).
-    pub fn set_swingup(&mut self, f: fn(SwingUpConfig) -> SwingUpConfig) {
-        let now = self.client.status.as_ref().map(|s| s.swingup);
-        if let (Some(now), ModeKind::Disabled) = (now, self.mode()) {
-            self.send(Command::SetSwingUp { swingup: f(now) });
-        }
-    }
-
-    /// The connected rig's identified physics, if it is calibrated and its motor is off
-    /// (switching to the simulation disconnects, taking this window's STOP button with it).
-    pub fn rig_physics(&self) -> Option<TwinParams> {
-        let st = self.client.status.as_ref()?;
-        if self.source != 1 || self.conn.is_none() || !st.calibrated || self.mode() != ModeKind::Disabled {
-            return None;
-        }
-        let mut p = TwinParams::default();
-        p.plant = st.model;
-        // Breakaway friction is not identified, but cannot be below the running friction.
-        p.plant.f_static = p.plant.f_static.max(p.plant.fc_pos).max(p.plant.fc_neg);
-        Some(p)
-    }
-
-    /// Simulate the connected rig.
-    pub fn simulate_rig(&mut self) {
-        if let Some(p) = self.rig_physics() {
-            self.twin = p;
-            self.source = 0;
-            self.start_sim();
-        }
-    }
-
     pub fn new_unit(&mut self) {
         self.unit += 1;
         self.twin = TwinParams::default().randomized(self.spread as f64, self.unit);
@@ -153,11 +114,6 @@ impl App {
         self.conn = None;
         self.client = ClientState::default();
         self.truth = None;
-    }
-
-    /// +1 if +x is drawn to the right, -1 if the view is flipped.
-    pub fn dir(&self) -> f64 {
-        if self.flip { -1.0 } else { 1.0 }
     }
 
     pub fn mode(&self) -> ModeKind {
@@ -204,8 +160,8 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(t) if t == "s" => Command::SwingUp,
         Key::Text(t) if t == "c" => Command::Catch,
         Key::Text(t) if t == "d" => Command::DampDown,
-        Key::Left => Command::Jog { pwm: -250.0 * s.dir(), duration: 0.15 },
-        Key::Right => Command::Jog { pwm: 250.0 * s.dir(), duration: 0.15 },
+        Key::Left => Command::Jog { pwm: -250.0, duration: 0.15 },
+        Key::Right => Command::Jog { pwm: 250.0, duration: 0.15 },
         _ => return false,
     };
     s.send(cmd);
@@ -233,42 +189,7 @@ fn main() {
 mod tests {
     use super::*;
     use rune::{Env, Runtime};
-    use pendulum_core::net::ServerMsg;
     use std::time::Duration;
-
-    #[test]
-    fn swingup_settings_reach_the_engine() {
-        let mut app = init();
-        std::thread::sleep(Duration::from_millis(400));
-        app.client.poll(app.conn.as_ref().unwrap().session());
-        app.set_swingup(App::weighted_swingup);
-        std::thread::sleep(Duration::from_millis(400));
-        app.client.poll(app.conn.as_ref().unwrap().session());
-        let s = app.client.status.as_ref().expect("status").swingup;
-        assert_eq!((s.a_max, s.k_x, s.k_v), (6.0, 6.0, 0.0));
-    }
-
-    #[test]
-    fn simulate_rig_needs_a_calibrated_idle_rig() {
-        let mut app = init();
-        std::thread::sleep(Duration::from_millis(400));
-        app.client.poll(app.conn.as_ref().unwrap().session());
-        let mut st = app.client.status.clone().expect("status");
-        app.source = 1;
-        assert!(app.rig_physics().is_none(), "uncalibrated");
-        st.calibrated = true;
-        st.model.fc_pos = 5.2;
-        app.client.ingest(&ServerMsg::Status(Box::new(st.clone())));
-        assert_eq!(app.rig_physics().expect("calibrated and idle").plant.f_static, 5.2);
-        let mut t = app.client.last.clone().expect("telemetry");
-        t.mode = ModeKind::Balance;
-        app.client.ingest(&ServerMsg::Telemetry(t.clone()));
-        assert!(app.rig_physics().is_none(), "motor on");
-        t.mode = ModeKind::Disabled;
-        app.client.ingest(&ServerMsg::Telemetry(t));
-        app.simulate_rig();
-        assert_eq!((app.source, app.twin.plant.fc_pos), (0, 5.2));
-    }
 
     /// The real GUI state and view against a live, real-time simulation:
     /// telemetry flows in through `poll`, and pressing STOP reaches the engine.
