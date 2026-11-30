@@ -23,6 +23,12 @@ pub struct AngleSensorParams {
     pub delay: f64,
     /// Dead band of a continuous-rotation potentiometer [deg]; reads full scale inside it.
     pub dead_zone_deg: f64,
+    /// Readings within this many counts of the 0/4095 wrap are garbage (potentiometer gap).
+    #[serde(default)]
+    pub wrap_glitch: f64,
+    /// Extra reading upright [rad], fading to 0 hanging (nonlinear sensor).
+    #[serde(default)]
+    pub upright_error: f64,
 }
 
 impl Default for AngleSensorParams {
@@ -36,6 +42,8 @@ impl Default for AngleSensorParams {
             drift_tau: 240.0,
             delay: 0.0199,
             dead_zone_deg: 0.0,
+            wrap_glitch: 0.0,
+            upright_error: 0.0,
         }
     }
 }

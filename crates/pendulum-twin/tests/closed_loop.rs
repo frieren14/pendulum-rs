@@ -527,3 +527,36 @@ fn weighted_rod_is_identified_and_caught() {
         }
     }
 }
+
+/// The deployed setup with a sensor glitch and upright reading 1.5° off: balances and learns the correction.
+#[test]
+fn upright_error_is_learned_while_balancing() {
+    for err in [-0.026, 0.026] {
+        let mut p = weighted_rig(1, 1.5);
+        p.angle.wrap_glitch = 100.0;
+        p.angle.upright_error = err;
+        p.angle.drift_std = 0.0;
+        let mut r = rig_cfg(p, deployed_config());
+        assert!(r.calibrate().ok);
+        r.cmd.send(Command::Catch).unwrap();
+        r.twin.lock().unwrap().phys.hand = Some(0.0);
+        for _ in 0..200 {
+            r.run(0.02);
+            if r.mode() == ModeKind::Balance {
+                break;
+            }
+        }
+        r.twin.lock().unwrap().phys.hand = None;
+        r.run(40.0);
+        assert_eq!(r.mode(), ModeKind::Balance, "err {err}");
+        r.cmd.send(Command::Stop).unwrap();
+        r.run(0.1);
+        let said = r.drain().iter().find_map(|m| match &**m {
+            ServerMsg::Event { text, .. } if text.starts_with("upright read") => Some(text.clone()),
+            _ => None,
+        });
+        let said = said.unwrap_or_else(|| panic!("err {err}: nothing learned"));
+        let trim: f64 = said.split("total ").nth(1).unwrap().trim_end_matches("°)").parse().unwrap();
+        assert!((trim.to_radians() + err).abs() < 0.008, "err {err}: {said}");
+    }
+}

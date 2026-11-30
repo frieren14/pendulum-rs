@@ -127,7 +127,7 @@ impl Twin {
         }
         self.drift_t = t;
         let theta = self.phys.theta_at(t - a.delay);
-        let meas = theta - std::f64::consts::PI + self.drift + a.noise_std * self.rng.normal();
+        let meas = theta - std::f64::consts::PI + self.drift + 0.5 * (1.0 + theta.cos()) * a.upright_error + a.noise_std * self.rng.normal();
         let cpr = a.counts_per_rev;
         let mut raw = (a.hang_raw + a.sign * meas * cpr / std::f64::consts::TAU).round().rem_euclid(cpr);
         if a.dead_zone_deg > 0.0 {
@@ -136,6 +136,9 @@ impl Twin {
             if raw > cpr - dz {
                 raw = cpr - 1.0;
             }
+        }
+        if a.wrap_glitch > 0.0 && (raw < a.wrap_glitch || raw > cpr - a.wrap_glitch) {
+            raw = (cpr * self.rng.uniform()).floor();
         }
         let e = self.phys.p.encoder;
         let flicker = if self.enabled && e.flicker > 0.0 { e.flicker * (2.0 * self.rng.uniform() - 1.0) } else { 0.0 };

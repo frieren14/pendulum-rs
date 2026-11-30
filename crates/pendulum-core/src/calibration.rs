@@ -246,6 +246,21 @@ impl Calibrator {
         self.sensors.cart_sign * (counts - self.zero) as f64 / self.sensors.cart_counts_per_m
     }
 
+    /// Cart position for display while calibrating: (x, x_dot, measured from the rail centre?).
+    /// `None` until the motor direction is known. Never used for control.
+    pub fn display_position(&self, counts: i64) -> Option<(f64, f64, bool)> {
+        if !self.cart_sign_known {
+            return None;
+        }
+        let k = self.sensors.cart_sign / self.sensors.cart_counts_per_m;
+        let (x, located) = match (self.c_min, self.c_max) {
+            (Some(a), None) => (-self.rail.travel_m / 2.0 + k * (counts - a) as f64, true),
+            (Some(_), Some(_)) => (self.x_of(counts), true),
+            _ => (self.x_of(counts), false),
+        };
+        Some((x, self.vel, located))
+    }
+
     fn goto(&mut self, p: Phase, t: f64) {
         self.phase = p;
         self.phase_start = t;

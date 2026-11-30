@@ -69,8 +69,10 @@ impl Decoder {
 
     /// Angle (not wrapped): π at the calibrated hanging reading.
     pub fn angle(&self, raw: u16) -> f64 {
-        PI + self.sensors.angle_sign * (raw as f64 - self.sensors.angle_hang_raw) * TAU
-            / self.sensors.angle_counts_per_rev
+        let a = PI + self.sensors.angle_sign * (raw as f64 - self.sensors.angle_hang_raw) * TAU
+            / self.sensors.angle_counts_per_rev;
+        // Zero correction hanging (measured there), full correction upright.
+        a + self.sensors.angle_upright_trim * 0.5 * (1.0 + a.cos())
     }
 }
 
@@ -151,6 +153,9 @@ pub struct Estimator {
     cart_hist: VecDeque<(f64, f64)>,
     pub last_innovation: [f64; 2],
     pub resets: u64,
+    /// Consecutive angle readings far from the prediction, and the last of them.
+    outliers: u32,
+    last_outlier: f64,
 }
 
 impl Estimator {
@@ -166,6 +171,8 @@ impl Estimator {
             cart_hist: VecDeque::new(),
             last_innovation: [0.0; 2],
             resets: 0,
+            outliers: 0,
+            last_outlier: 0.0,
         }
     }
 
@@ -252,7 +259,19 @@ impl Estimator {
         let k = ((s[1] - theta_meas) / TAU).round();
         let zt = theta_meas + k * TAU;
         let innov_t = zt - s[1];
-        if innov_t.abs() > self.cfg.reset_innovation {
+        // A potentiometer reads garbage where it wraps (0/4095): skip readings that are far off, and
+        // only believe them once several in a row agree with each other (the rod was moved by hand).
+        let outlier = innov_t.abs() > self.cfg.reset_innovation;
+        if outlier {
+            let agrees = crate::model::wrap_pi(theta_meas - self.last_outlier).abs() < 0.2;
+            self.outliers = if agrees { self.outliers + 1 } else { 1 };
+            self.last_outlier = theta_meas;
+        } else {
+            self.outliers = 0;
+        }
+        let skip_angle = outlier && self.outliers < 12;
+        if outlier && !skip_angle {
+            self.outliers = 0;
             s[1] = zt;
             s[3] = 0.0;
             for i in 0..5 {
@@ -265,13 +284,13 @@ impl Estimator {
             p[(3, 3)] = 4.0;
             self.resets += 1;
         }
-        let y = SVector::<f64, 2>::new(zx - s[0], zt - s[1]);
+        let y = SVector::<f64, 2>::new(zx - s[0], if skip_angle { 0.0 } else { zt - s[1] });
         let mut h = SMatrix::<f64, 2, 5>::zeros();
         h[(0, 0)] = 1.0;
         h[(1, 1)] = 1.0;
         let r = SMatrix::<f64, 2, 2>::from_diagonal(&SVector::<f64, 2>::new(
             self.cfg.r_cart.powi(2),
-            self.cfg.r_angle.powi(2),
+            if skip_angle { 1e6 } else { self.cfg.r_angle.powi(2) },
         ));
         let sm = h * p * h.transpose() + r;
         if let Some(si) = sm.try_inverse() {
@@ -284,6 +303,19 @@ impl Estimator {
         self.s = s;
         self.p = p;
         self.t_est = tau;
+    }
+
+    /// Change the model; the estimated motor force keeps standing for the same PWM.
+    pub fn set_model(&mut self, m: PlantModel) {
+        let k = m.force_per_pwm / self.model.force_per_pwm;
+        if k != 1.0 {
+            self.s[4] *= k;
+            for i in 0..5 {
+                self.p[(4, i)] *= k;
+                self.p[(i, 4)] *= k;
+            }
+        }
+        self.model = m;
     }
 
     /// Estimated state at the (delayed) estimation time.

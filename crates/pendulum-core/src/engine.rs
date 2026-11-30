@@ -88,6 +88,11 @@ pub struct Engine {
     push: Option<(f64, f64)>,
     last_status: f64,
     calibration_path: Option<PathBuf>,
+    /// The calibration on disk; the upright correction is added to it.
+    saved_cal: Option<Calibration>,
+    trim_unsaved: bool,
+    /// Steady balancing: start time, sum and number of angle readings.
+    upright: (f64, f64, u32),
     pub shutdown: Arc<AtomicBool>,
     exchange_ms: f64,
 }
@@ -140,6 +145,9 @@ impl Engine {
             push: None,
             last_status: -1.0,
             calibration_path,
+            saved_cal: calibration,
+            trim_unsaved: false,
+            upright: (f64::NAN, 0.0, 0),
             shutdown: Arc::new(AtomicBool::new(false)),
             exchange_ms: 0.0,
             cfg,
@@ -242,9 +250,60 @@ impl Engine {
 
     fn set_mode(&mut self, m: Mode) {
         let changed = std::mem::discriminant(&m) != std::mem::discriminant(&self.mode);
+        if changed && matches!(self.mode, Mode::Balance { .. }) {
+            self.learn_upright();
+        }
         self.mode = m;
         if changed {
+            self.upright = (f64::NAN, 0.0, 0);
+            // Writing the file can stall the loop: only with the motor off.
+            if self.trim_unsaved && matches!(self.mode, Mode::Disabled | Mode::Fault(_)) {
+                self.trim_unsaved = false;
+                self.save_calibration();
+            }
             self.publish_status();
+        }
+    }
+
+    /// Balancing has ended: on average the rod was truly upright, so the mean reading is the sensor's
+    /// error there. Applied now, not while balancing, where the estimate would jump.
+    fn learn_upright(&mut self) {
+        let (_, sum, n) = self.upright;
+        if n < (10.0 * self.cfg.control.rate_hz) as u32 {
+            return;
+        }
+        let mean = sum / n as f64;
+        let trim = (self.decoder.sensors.angle_upright_trim - mean).clamp(-0.1, 0.1);
+        if mean.abs() < 0.002 {
+            return;
+        }
+        self.decoder.sensors.angle_upright_trim = trim;
+        if let Some(c) = &mut self.saved_cal {
+            c.sensors.angle_upright_trim = trim;
+            self.trim_unsaved = true;
+        }
+        self.event(
+            Level::Info,
+            format!("upright read {:+.2}° off; corrected (total {:+.2}°)", mean.to_degrees(), trim.to_degrees()),
+        );
+    }
+
+    /// Swing-up is tuned for the configured motor; its friction is the measured one (same PWM).
+    fn swing_model(&self) -> PlantModel {
+        let mut m = self.cfg.model;
+        let k = m.force_per_pwm / self.model.force_per_pwm;
+        m.fc_pos = self.model.fc_pos * k;
+        m.fc_neg = self.model.fc_neg * k;
+        m.f_static = self.model.f_static * k;
+        m
+    }
+
+    fn save_calibration(&mut self) {
+        if let (Some(p), Some(c)) = (&self.calibration_path, &self.saved_cal) {
+            match c.save(p) {
+                Ok(()) => self.event(Level::Info, format!("calibration saved to {}", p.display())),
+                Err(e) => self.event(Level::Error, format!("could not save calibration: {e}")),
+            }
         }
     }
 
@@ -382,12 +441,9 @@ impl Engine {
             self.est.model = c.model;
             self.calibrated = true;
             self.redesign();
-            if let Some(p) = &self.calibration_path {
-                match c.save(p) {
-                    Ok(()) => self.event(Level::Info, format!("calibration saved to {}", p.display())),
-                    Err(e) => self.event(Level::Error, format!("could not save calibration: {e}")),
-                }
-            }
+            self.saved_cal = Some(c);
+            self.trim_unsaved = false;
+            self.save_calibration();
         }
         self.homed = true;
         self.est.reset();
@@ -465,6 +521,17 @@ impl Engine {
                 self.decoder.feed_encoder(re);
                 let x = self.decoder.x();
                 let th = self.decoder.angle(ra);
+                let m = if matches!(self.mode, Mode::SwingUp) { self.swing_model() } else { self.model };
+                self.est.set_model(m);
+                if matches!(self.mode, Mode::Balance { .. }) {
+                    let t0 = self.upright.0;
+                    if t0.is_nan() {
+                        self.upright.0 = ts;
+                    } else if ts - t0 > 5.0 && wrap_pi(th).abs() < 0.15 {
+                        self.upright.1 += wrap_pi(th);
+                        self.upright.2 += 1;
+                    }
+                }
                 self.est.update(ts, x, th);
                 self.last_reply = Some(r);
                 fresh = Some((ra, re));
@@ -493,18 +560,27 @@ impl Engine {
         // ---- telemetry
         self.seq += 1;
         let (ra, re) = self.last_reply.map(|r| self.decoder.fields(r.position, r.encoder)).unwrap_or((0, 0));
+        // While calibrating, show what calibration has found so far (display only).
+        let cal_pos = match &self.mode {
+            Mode::Cal(c) => c.display_position(self.decoder.cart_counts),
+            _ => None,
+        };
+        let (x, x_dot, x_meas) = match cal_pos {
+            Some((x, v, located)) if located || !self.homed => (x, v, x),
+            _ => (s[0], s[2], self.decoder.x()),
+        };
         let tel = Telemetry {
             seq: self.seq,
             t: ts,
             mode: self.mode.kind(),
             raw_angle: ra,
             raw_encoder: re,
-            x: s[0],
+            x,
             theta: wrap_pi(s[1]),
-            x_dot: s[2],
+            x_dot,
             theta_dot: s[3],
             force: s[4],
-            x_meas: self.decoder.x(),
+            x_meas,
             theta_meas: wrap_pi(self.decoder.angle(ra)),
             pwm: self.next.motor as f64,
             enabled: self.next.enable,
@@ -540,6 +616,7 @@ impl Engine {
             return (0.0, false);
         }
         let model = self.model;
+        let sm = self.swing_model();
         match &mut self.mode {
             Mode::Disabled | Mode::Fault(_) => (0.0, false),
             Mode::Hold => (0.0, true),
@@ -614,6 +691,13 @@ impl Engine {
                 (damp_hanging(&model, s, 2.0), true)
             }
             Mode::SwingUp => {
+                // Brake while there is still rail: where would the cart stop at ~6 m/s²?
+                let x_stop = s[0] + s[2] * s[2].abs() / (2.0 * 6.0);
+                if x_stop.abs() > lim - 0.02 {
+                    self.event(Level::Warn, "swing-up too close to the end: re-centring");
+                    self.set_mode(Mode::Recover);
+                    return (self.recover_step(s), true);
+                }
                 if self.swing.can_catch(&model, s) {
                     if let Some(b) = &mut self.balance {
                         b.reset_at(s[0]);
@@ -622,7 +706,7 @@ impl Engine {
                     self.set_mode(Mode::Balance { from_swing: true });
                     return self.balance_step(s, dt);
                 }
-                (self.swing.step(&model, s).0, true)
+                (self.swing.step(&sm, s).0, true)
             }
             Mode::Recover => {
                 if s[0].abs() < 0.03 && s[2].abs() < 0.05 {

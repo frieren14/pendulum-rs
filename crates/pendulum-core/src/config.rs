@@ -70,6 +70,9 @@ pub struct SensorConfig {
     pub angle_sign: f64,
     /// Raw angle reading with the rod hanging straight down. Found by calibration.
     pub angle_hang_raw: f64,
+    /// Added to θ near upright [rad]: the sensor is not exactly linear, so half a turn from hanging
+    /// is not exactly upright. Learned while balancing (on average the rod is then truly upright).
+    pub angle_upright_trim: f64,
     /// Cart encoder counts per metre (published: 5268 counts over 0.658 m).
     pub cart_counts_per_m: f64,
     /// +1/-1: sign between encoder counts and x (x is + where +PWM drives). Found by calibration;
@@ -85,6 +88,7 @@ impl Default for SensorConfig {
             angle_counts_per_rev: 4096.0,
             angle_sign: 1.0,
             angle_hang_raw: 2048.0,
+            angle_upright_trim: 0.0,
             cart_counts_per_m: 5268.0 / 0.658,
             cart_sign: -1.0,
             swap_fields: false,
