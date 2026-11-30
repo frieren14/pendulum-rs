@@ -94,6 +94,29 @@ impl App {
         self.conn = Some(Conn::start_sim(self.twin));
     }
 
+    /// The connected rig's identified physics, if it is calibrated and its motor is off
+    /// (switching to the simulation disconnects, taking this window's STOP button with it).
+    pub fn rig_physics(&self) -> Option<TwinParams> {
+        let st = self.client.status.as_ref()?;
+        if self.source != 1 || self.conn.is_none() || !st.calibrated || self.mode() != ModeKind::Disabled {
+            return None;
+        }
+        let mut p = TwinParams::default();
+        p.plant = st.model;
+        // Breakaway friction is not identified, but cannot be below the running friction.
+        p.plant.f_static = p.plant.f_static.max(p.plant.fc_pos).max(p.plant.fc_neg);
+        Some(p)
+    }
+
+    /// Simulate the connected rig.
+    pub fn simulate_rig(&mut self) {
+        if let Some(p) = self.rig_physics() {
+            self.twin = p;
+            self.source = 0;
+            self.start_sim();
+        }
+    }
+
     pub fn new_unit(&mut self) {
         self.unit += 1;
         self.twin = TwinParams::default().randomized(self.spread as f64, self.unit);
@@ -197,7 +220,30 @@ fn main() {
 mod tests {
     use super::*;
     use rune::{Env, Runtime};
+    use pendulum_core::net::ServerMsg;
     use std::time::Duration;
+
+    #[test]
+    fn simulate_rig_needs_a_calibrated_idle_rig() {
+        let mut app = init();
+        std::thread::sleep(Duration::from_millis(400));
+        app.client.poll(app.conn.as_ref().unwrap().session());
+        let mut st = app.client.status.clone().expect("status");
+        app.source = 1;
+        assert!(app.rig_physics().is_none(), "uncalibrated");
+        st.calibrated = true;
+        st.model.fc_pos = 5.2;
+        app.client.ingest(&ServerMsg::Status(Box::new(st.clone())));
+        assert_eq!(app.rig_physics().expect("calibrated and idle").plant.f_static, 5.2);
+        let mut t = app.client.last.clone().expect("telemetry");
+        t.mode = ModeKind::Balance;
+        app.client.ingest(&ServerMsg::Telemetry(t.clone()));
+        assert!(app.rig_physics().is_none(), "motor on");
+        t.mode = ModeKind::Disabled;
+        app.client.ingest(&ServerMsg::Telemetry(t));
+        app.simulate_rig();
+        assert_eq!((app.source, app.twin.plant.fc_pos), (0, 5.2));
+    }
 
     /// The real GUI state and view against a live, real-time simulation:
     /// telemetry flows in through `poll`, and pressing STOP reaches the engine.

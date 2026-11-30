@@ -71,6 +71,14 @@ if [[ $METHOD == auto ]]; then
 fi
 say "build method: $METHOD"
 
+# Build id shown by the server and the GUI (the Pi and containers have no git history).
+BUILD_ID="$(git -C "$ROOT" rev-parse --short=7 HEAD 2>/dev/null || true)"
+if [[ -n "$BUILD_ID" && -n "$(git -C "$ROOT" status --porcelain -- crates Cargo.toml Cargo.lock ':!crates/*/examples' ':!crates/*/tests' 2>/dev/null)" ]]; then
+  BUILD_ID="$BUILD_ID-dirty"
+fi
+export PENDULUM_BUILD="$BUILD_ID" CROSS_BUILD_ENV_PASSTHROUGH=PENDULUM_BUILD
+say "build ${BUILD_ID:-unknown}"
+
 BIN=""
 case "$METHOD" in
   zig)
@@ -111,7 +119,7 @@ TOML
     "${SSH[@]}" 'rm -rf ~/pendulum-build && mkdir -p ~/pendulum-build'
     tar -C "$STAGE" -czf - . | "${SSH[@]}" 'tar -C ~/pendulum-build -xzf -'
     say "building on $HOST (first build takes a few minutes on a Pi)"
-    "${SSH[@]}" 'export PATH="$HOME/.cargo/bin:$PATH"; cd ~/pendulum-build && cargo build --release -p pendulum-server -p pendulum-cli'
+    "${SSH[@]}" 'export PATH="$HOME/.cargo/bin:$PATH"; cd ~/pendulum-build && PENDULUM_BUILD='"$BUILD_ID"' cargo build --release -p pendulum-server -p pendulum-cli'
     BIN=""
     ;;
   *) die "unknown method $METHOD" ;;

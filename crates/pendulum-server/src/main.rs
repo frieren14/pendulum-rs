@@ -115,7 +115,7 @@ fn main() -> Result<()> {
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let hello = ServerMsg::Hello {
         protocol: PROTOCOL_VERSION,
-        server: format!("pendulum-server {}", env!("CARGO_PKG_VERSION")),
+        server: format!("pendulum-server {} ({})", env!("CARGO_PKG_VERSION"), pendulum_core::BUILD),
         backend: backend.clone(),
     };
     {
@@ -127,6 +127,7 @@ fn main() -> Result<()> {
             }
         })?;
     }
+    eprintln!("pendulum-server {} ({})", env!("CARGO_PKG_VERSION"), pendulum_core::BUILD);
     eprintln!("serving on {} ({backend}), {} Hz", cfg.server.bind, cfg.control.rate_hz);
 
     let realtime = cfg.control.realtime && !args.twin;

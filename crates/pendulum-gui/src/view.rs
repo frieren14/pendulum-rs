@@ -464,13 +464,13 @@ fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette, box_w: Option<f32>) -> 
 
 fn side(s: &App, k: &Kit, t: &tok::Theme) -> El {
     // Top part scrolls; the event log keeps a fixed slot at the bottom so it is always visible.
-    let mut upper = col().w_full().gap(12.0).pr(12.0);
+    let mut upper = col().w_full().gap(12.0).pr(12.0).child(section("Versions", k, t, versions_panel(s, t)));
     if s.source == 0 {
         upper = upper.child(section("Digital twin", k, t, twin_panel(s, k, t)));
         let physics = if s.show_physics { physics_panel(s, k, t) } else { vec![] };
         upper = upper.child(foldable("Hidden physics", s.show_physics, t, |s: &mut App| s.show_physics = !s.show_physics, physics));
     } else {
-        upper = upper.child(section("Connection", k, t, conn_panel(s, t)));
+        upper = upper.child(section("Connection", k, t, conn_panel(s, k, t)));
     }
     upper = upper.child(section("Calibration", k, t, calibration_panel(s, t)));
     let log = col()
@@ -531,12 +531,12 @@ fn twin_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
             .gap(6.0)
             .child(button(k, "◀ Tap rod", ButtonVariant::Outline, |s: &mut App| {
                 if let Some(c) = &s.conn {
-                    c.poke(External::TipForce { force: -1.5, until: 0.05 })
+                    c.poke(External::TipForce { force: -1.5 * s.dir(), until: 0.05 })
                 }
             }))
             .child(button(k, "Tap rod ▶", ButtonVariant::Outline, |s: &mut App| {
                 if let Some(c) = &s.conn {
-                    c.poke(External::TipForce { force: 1.5, until: 0.05 })
+                    c.poke(External::TipForce { force: 1.5 * s.dir(), until: 0.05 })
                 }
             })),
     );
@@ -598,7 +598,33 @@ fn physics_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
     v
 }
 
-fn conn_panel(s: &App, t: &tok::Theme) -> Vec<El> {
+/// Build id in "pendulum-server 0.1.0 (abc1234)"; servers before this feature have none.
+fn build_of(server: &str) -> Option<&str> {
+    server.strip_suffix(')')?.rsplit_once('(').map(|x| x.1)
+}
+
+fn versions_panel(s: &App, t: &tok::Theme) -> Vec<El> {
+    let gui = pendulum_core::BUILD;
+    let line = |x: String| text(x).font(MONO).color(t.text).wrap();
+    let mut v = vec![line(format!("GUI     {} ({gui})", env!("CARGO_PKG_VERSION")))];
+    if s.source != 1 || s.conn.is_none() {
+        return v;
+    }
+    match &s.client.server {
+        None => v.push(line("server  waiting…".into())),
+        Some(sv) => {
+            v.push(line(format!("server  {}", sv.strip_prefix("pendulum-server ").unwrap_or(sv))));
+            match build_of(sv) {
+                None => v.push(label("⚠ The server reports no build id: it is an older build. Redeploy it.", ink(AMBER, s.dark)).wrap()),
+                Some(b) if b != gui => v.push(label("⚠ The server and the GUI are different builds.", ink(AMBER, s.dark)).wrap()),
+                Some(_) => {}
+            }
+        }
+    }
+    v
+}
+
+fn conn_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
     let mut v = vec![];
     match (&s.conn, &s.client.status) {
         (Some(c), Some(st)) => {
@@ -616,6 +642,14 @@ fn conn_panel(s: &App, t: &tok::Theme) -> Vec<El> {
                 .color(t.text_secondary)
                 .wrap(),
             );
+            v.push(
+                Button::new("Simulate this rig")
+                    .variant(ButtonVariant::Outline)
+                    .disabled(s.rig_physics().is_none())
+                    .on_press(|s: &mut App| s.simulate_rig())
+                    .build(k),
+            );
+            v.push(label("Switches to the simulation with this rig's calibrated physics. Needs a calibrated rig with the motor disabled.", t.text_secondary).wrap());
         }
         (Some(c), None) => v.push(label(format!("{} — waiting for status…", c.session().describe()), t.text_secondary)),
         _ => v.push(label("Not connected. Start pendulum-server on the Pi (deploy/deploy.sh) and connect to it.", t.text_secondary).wrap()),
@@ -692,4 +726,16 @@ fn events(s: &App, t: &tok::Theme) -> Vec<El> {
         v.push(label("—", t.text_secondary));
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_of;
+
+    #[test]
+    fn server_build_id() {
+        assert_eq!(build_of("pendulum-server 0.1.0 (cae0b5b)"), Some("cae0b5b"));
+        assert_eq!(build_of("pendulum-server 0.1.0 (cae0b5b-dirty)"), Some("cae0b5b-dirty"));
+        assert_eq!(build_of("pendulum-server 0.1.0"), None);
+    }
 }
