@@ -293,3 +293,80 @@ fn stiff_cart_still_reaches_centre() {
         }
     }
 }
+
+fn friction(p: &mut TwinParams, f: f64) {
+    p.plant.fc_pos = f;
+    p.plant.fc_neg = f;
+    p.plant.f_static = f;
+}
+
+/// A slow cart used to run out of the fixed 10 s before reaching the far end stop.
+#[test]
+fn slow_cart_still_finds_both_end_stops() {
+    let mut p = TwinParams::default();
+    friction(&mut p, 6.75);
+    let mut r = rig(p);
+    let rep = r.calibrate();
+    assert!(rep.ok, "high friction: {}", rep.message);
+    let mut p = TwinParams::default();
+    friction(&mut p, 4.5);
+    p.plant.force_per_pwm *= 0.75;
+    let mut r = rig(p);
+    let rep = r.calibrate();
+    assert!(rep.ok, "weak motor: {}", rep.message);
+}
+
+/// If the encoder keeps counting without an end stop (slipping belt), stop and say so.
+#[test]
+fn endless_travel_is_reported() {
+    let mut p = TwinParams::default();
+    p.travel = 3.0;
+    let mut r = rig(p);
+    let rep = r.calibrate();
+    assert!(!rep.ok);
+    assert!(rep.message.contains("slip"), "{}", rep.message);
+}
+
+/// What the dashboards draw while calibrating: right direction once the motor direction is
+/// known, true position once the first end stop is found.
+#[test]
+fn displayed_position_is_true_after_first_end_stop() {
+    for sign in [1.0, -1.0] {
+        for x0 in [0.1, -0.1] {
+            let mut p = TwinParams::default();
+            p.encoder.sign = sign;
+            p.x0 = x0;
+            let mut r = rig(p);
+            r.cmd.send(Command::Calibrate).unwrap();
+            let (mut located, mut moved) = (0, 0);
+            for _ in 0..3000 {
+                let before = r.twin.lock().unwrap().view().state.x;
+                r.run(0.02);
+                let after = r.twin.lock().unwrap().view().state.x;
+                let mode = r.engine.status().mode;
+                let mut last = None;
+                for m in r.drain() {
+                    if let ServerMsg::Telemetry(t) = &*m {
+                        last = Some(t.clone());
+                    }
+                }
+                if let Some(t) = last.filter(|t| t.mode == ModeKind::Calibrating) {
+                    if t.located {
+                        located += 1;
+                        assert!((t.x - after).abs() < 0.02, "sign {sign} x0 {x0}: drawn {:.3}, really {after:.3}", t.x);
+                    }
+                    let v = (after - before) / 0.02;
+                    if t.located && v.abs() > 0.1 && t.x_dot.abs() > 0.1 {
+                        moved += 1;
+                        assert!(v * t.x_dot > 0.0, "sign {sign}: drawn moving the wrong way");
+                    }
+                }
+                if r.clock.now() > 2.0 && mode != ModeKind::Calibrating {
+                    break;
+                }
+            }
+            assert_eq!(r.engine.status().mode, ModeKind::Disabled);
+            assert!(located > 100 && moved > 20, "located {located}, moved {moved}");
+        }
+    }
+}

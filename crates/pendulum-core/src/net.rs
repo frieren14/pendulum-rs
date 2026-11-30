@@ -95,6 +95,9 @@ pub struct Telemetry {
     /// Rod energy, normalised: 0 upright, -2 hanging.
     pub energy: f64,
     pub x_ref: f64,
+    /// `x` is measured from the rail centre (homed, or an end stop was found while calibrating).
+    #[serde(default)]
+    pub located: bool,
     pub loop_dt_ms: f64,
     pub exchange_ms: f64,
     pub link_ok: bool,
@@ -381,6 +384,7 @@ mod tests {
             enabled: false,
             energy: 0.0,
             x_ref: 0.0,
+            located: false,
             loop_dt_ms: 0.0,
             exchange_ms: 0.0,
             link_ok: true,

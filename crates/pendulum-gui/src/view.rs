@@ -227,12 +227,12 @@ fn controls(s: &App, k: &Kit, t: &tok::Theme) -> El {
     ];
     let jog = row()
         .gap(6.0)
-        .child(cmd(k, "◀ Jog", ButtonVariant::Outline, Command::Jog { pwm: -250.0, duration: 0.15 }, live))
-        .child(cmd(k, "Jog ▶", ButtonVariant::Outline, Command::Jog { pwm: 250.0, duration: 0.15 }, live));
+        .child(cmd(k, "◀ Jog", ButtonVariant::Outline, Command::Jog { pwm: -250.0 * s.dir(), duration: 0.15 }, live))
+        .child(cmd(k, "Jog ▶", ButtonVariant::Outline, Command::Jog { pwm: 250.0 * s.dir(), duration: 0.15 }, live));
     let push = row()
         .gap(6.0)
-        .child(cmd(k, "◀ Push", ButtonVariant::Outline, Command::Push { pwm: -500.0, duration: 0.1 }, live))
-        .child(cmd(k, "Push ▶", ButtonVariant::Outline, Command::Push { pwm: 500.0, duration: 0.1 }, live));
+        .child(cmd(k, "◀ Push", ButtonVariant::Outline, Command::Push { pwm: -500.0 * s.dir(), duration: 0.1 }, live))
+        .child(cmd(k, "Push ▶", ButtonVariant::Outline, Command::Push { pwm: 500.0 * s.dir(), duration: 0.1 }, live));
     let cart_ref = valued(
         "Cart set-point",
         format!("{:+.0} mm", s.cart_ref * 1000.0),
@@ -334,25 +334,34 @@ fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette, box_w: Option<f32>) -> 
     let k_px = RIG_H / draw::SCENE_H;
     let st = s.client.status.as_ref();
     let homed = st.is_some_and(|x| x.homed);
+    let located = last.map_or(homed, |l| l.located);
+    // The flipped view mirrors everything that is measured; numbers keep their sign.
+    let d = s.dir();
+    let (x, th, pwm) = (x * d, th * d, pwm * d);
+    let truth = s.truth.clone().map(|mut t| {
+        t.state.x *= d;
+        t.state.theta *= d;
+        t
+    });
     let marks = draw::RailMarks {
-        homed,
+        homed: located,
         calibrated: st.is_some_and(|x| x.calibrated),
-        x_ref: last.map(|l| l.x_ref),
+        x_ref: last.map(|l| l.x_ref * d),
         hard_limit: 0.30,
         swing_limit: 0.20,
     };
     let mut stage = el()
         .w(rig_w)
         .h(RIG_H)
-        .child(canvas(draw::rig(p, x, th, pwm, s.truth.as_ref(), s.hand, &marks)).w(rig_w).h(RIG_H).absolute(0.0, 0.0).key("rig"));
-    for (name, at) in draw::part_labels(x, th, homed) {
+        .child(canvas(draw::rig(p, x, th, pwm, truth.as_ref(), s.hand, &marks)).w(rig_w).h(RIG_H).absolute(0.0, 0.0).key("rig"));
+    for (name, at) in draw::part_labels(x, th, located) {
         stage = stage.child(
             text(name).font(TextStyle::new(10.0, 500.0)).color(t.text_secondary).absolute(at[0] * k_px, at[1] * k_px),
         );
     }
     for (name, xm, c) in [("−hard", -0.30, RED), ("−swing", -0.20, AMBER), ("centre", 0.0, t.text_secondary), ("+swing", 0.20, AMBER), ("+hard", 0.30, RED)] {
         stage = stage.child(
-            text(name).font(TextStyle::new(9.0, 500.0)).color(ink(c, s.dark)).absolute(draw::scene_x(xm) * k_px - 12.0, draw::RAIL_LABEL_Y * k_px),
+            text(name).font(TextStyle::new(9.0, 500.0)).color(ink(c, s.dark)).absolute(draw::scene_x(xm * d) * k_px - 12.0, draw::RAIL_LABEL_Y * k_px),
         );
     }
     let calibrated = st.is_some_and(|x| x.calibrated);
@@ -360,7 +369,7 @@ fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette, box_w: Option<f32>) -> 
         None
     } else if !calibrated {
         Some("Not calibrated: rod angle and cart position are not trusted. Run Calibrate.")
-    } else if !homed {
+    } else if !located {
         Some("Cart position unknown (encoder is relative): run Home.")
     } else {
         None
@@ -381,6 +390,7 @@ fn centre(s: &App, k: &Kit, t: &tok::Theme, p: &Palette, box_w: Option<f32>) -> 
     if s.truth.is_some() {
         legend = legend.child(label("ghost: twin ground truth", ink(p.ghost, s.dark)));
     }
+    legend = legend.child(button(k, if s.flip { "Unflip view" } else { "Flip view" }, ButtonVariant::Ghost, |s: &mut App| s.flip = !s.flip));
     let readout = match last {
         Some(tl) => row()
             .gap(18.0)

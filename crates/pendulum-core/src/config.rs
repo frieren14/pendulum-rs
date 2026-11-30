@@ -72,7 +72,8 @@ pub struct SensorConfig {
     pub angle_hang_raw: f64,
     /// Cart encoder counts per metre (published: 5268 counts over 0.658 m).
     pub cart_counts_per_m: f64,
-    /// +1/-1: sign between encoder counts and x (x is + where +PWM drives). Found by calibration.
+    /// +1/-1: sign between encoder counts and x (x is + where +PWM drives). Found by calibration;
+    /// counts fall as +PWM drives the cart in the published Simulink model (x = −counts).
     pub cart_sign: f64,
     /// Swap the two reply fields if a board revision reports them the other way round.
     pub swap_fields: bool,
@@ -85,7 +86,7 @@ impl Default for SensorConfig {
             angle_sign: 1.0,
             angle_hang_raw: 2048.0,
             cart_counts_per_m: 5268.0 / 0.658,
-            cart_sign: 1.0,
+            cart_sign: -1.0,
             swap_fields: false,
         }
     }

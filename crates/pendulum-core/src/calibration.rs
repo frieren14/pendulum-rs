@@ -136,6 +136,9 @@ pub struct Calibrator {
     /// Extra PWM built up while the cart is stuck short of the centre.
     stuck_boost: f64,
     stuck_t: f64,
+    /// Encoder reading where the current end-stop search started, and its recent movement.
+    seek_from: i64,
+    seek_moved: i64,
     prog_idx: usize,
     prog_stage: u8,
     stage_start: f64,
@@ -177,6 +180,8 @@ impl Calibrator {
             arrived_since: None,
             stuck_boost: 0.0,
             stuck_t: f64::NAN,
+            seek_from: 0,
+            seek_moved: 0,
             prog_idx: 0,
             prog_stage: 0,
             stage_start: 0.0,
@@ -216,6 +221,21 @@ impl Calibrator {
 
     fn x_of(&self, counts: i64) -> f64 {
         self.sensors.cart_sign * (counts - self.zero) as f64 / self.sensors.cart_counts_per_m
+    }
+
+    /// Cart position for display while calibrating: (x, x_dot, measured from the rail centre?).
+    /// `None` until the motor direction is known. Never used for control.
+    pub fn display_position(&self, counts: i64) -> Option<(f64, f64, bool)> {
+        if !self.cart_sign_known {
+            return None;
+        }
+        let k = self.sensors.cart_sign / self.sensors.cart_counts_per_m;
+        let (x, located) = match (self.c_min, self.c_max) {
+            (Some(a), None) => (-self.rail.travel_m / 2.0 + k * (counts - a) as f64, true),
+            (Some(_), Some(_)) => (self.x_of(counts), true),
+            _ => (self.x_of(counts), !self.cfg.find_range && self.phase != Phase::CartSign),
+        };
+        Some((x, self.vel, located))
     }
 
     fn goto(&mut self, p: Phase, t: f64) {
@@ -259,6 +279,7 @@ impl Calibrator {
             self.phase_start = inp.t;
             // Home can start directly in CartSign, without the Settle phase setting this.
             self.c_start = inp.counts;
+            self.seek_from = inp.counts;
         }
         // The command we issued last tick is what is acting from this sample on.
         self.log.push(Sample {
@@ -331,6 +352,7 @@ impl Calibrator {
                 self.report.notes.push(format!("cart sign {:+} ({} counts on test pulse)", self.sensors.cart_sign, d));
                 if self.cfg.find_range {
                     self.stall_ref = (inp.t, inp.counts);
+                    self.seek_from = inp.counts;
                     self.goto(Phase::SeekNeg, inp.t);
                 } else {
                     self.zero = self.c_start;
@@ -343,15 +365,31 @@ impl Calibrator {
             }
             Phase::SeekNeg | Phase::SeekPos => {
                 let dir = if self.phase == Phase::SeekNeg { -1.0 } else { 1.0 };
-                if el > 10.0 {
-                    return self.fail("end stop not found within 10 s".into());
+                // A slow cart gets time as long as it keeps moving (no movement = end stop, below),
+                // but it cannot move further than the rail is long.
+                let total = (inp.counts - self.seek_from).abs();
+                let rail = SensorConfig::default().cart_counts_per_m * self.rail.travel_m;
+                if total as f64 > 1.4 * rail {
+                    return self.fail(format!(
+                        "no end stop after {total} encoder counts (whole rail: about {rail:.0}). If the cart is already \
+                         at the end, the belt or a pulley is slipping; otherwise check rail.travel_m and sensors.swap_fields"
+                    ));
+                }
+                if el > 30.0 {
+                    return self.fail(format!(
+                        "end stop not found within 30 s ({total} counts moved, {} in the last 0.25 s, PWM {:+.0}). \
+                         Check for drag on the cart, or a slipping belt",
+                        self.seek_moved, self.last_cmd.0
+                    ));
                 }
                 if inp.t - self.stall_ref.0 >= 0.25 {
                     let moved = (inp.counts - self.stall_ref.1).abs();
+                    self.seek_moved = moved;
                     if el > 0.5 && moved < 4 {
                         if self.phase == Phase::SeekNeg {
                             self.c_min = Some(inp.counts);
                             self.goto(Phase::SeekPos, inp.t);
+                            self.seek_from = inp.counts;
                             self.stall_ref = (inp.t, inp.counts);
                             return self.run(0.0, true);
                         }
@@ -375,10 +413,8 @@ impl Calibrator {
                                 nominal * self.rail.travel_m
                             ));
                         }
-                        self.report.notes.push(format!(
-                            "measured travel {:.3} m",
-                            span / self.sensors.cart_counts_per_m
-                        ));
+                        // Against the published counts/m: the fitted value is derived from travel_m.
+                        self.report.notes.push(format!("measured travel {:.3} m", span / nominal));
                         self.zero = (a + b) / 2;
                         self.goto(Phase::Centre, inp.t);
                         return self.run(0.0, true);

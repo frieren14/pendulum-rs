@@ -493,23 +493,33 @@ impl Engine {
         // ---- telemetry
         self.seq += 1;
         let (ra, re) = self.last_reply.map(|r| self.decoder.fields(r.position, r.encoder)).unwrap_or((0, 0));
+        // While calibrating, show what calibration has found so far (display only).
+        let cal_pos = match &self.mode {
+            Mode::Cal(c) => c.display_position(self.decoder.cart_counts),
+            _ => None,
+        };
+        let (x, x_dot, x_meas, located) = match cal_pos {
+            Some((x, v, located)) if located || !self.homed => (x, v, x, located),
+            _ => (s[0], s[2], self.decoder.x(), self.homed),
+        };
         let tel = Telemetry {
             seq: self.seq,
             t: ts,
             mode: self.mode.kind(),
             raw_angle: ra,
             raw_encoder: re,
-            x: s[0],
+            x,
             theta: wrap_pi(s[1]),
-            x_dot: s[2],
+            x_dot,
             theta_dot: s[3],
             force: s[4],
-            x_meas: self.decoder.x(),
+            x_meas,
             theta_meas: wrap_pi(self.decoder.angle(ra)),
             pwm: self.next.motor as f64,
             enabled: self.next.enable,
             energy: self.model.energy(s[1], s[3]) / self.model.mgl(),
             x_ref: self.balance.as_ref().map(|b| b.x_ref).unwrap_or(0.0),
+            located,
             loop_dt_ms: loop_dt * 1e3,
             exchange_ms: self.exchange_ms,
             link_ok: self.missed == 0,

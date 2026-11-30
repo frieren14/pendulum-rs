@@ -14,7 +14,7 @@ angle_counts_per_rev = 4096.0
 angle_sign = 1.0
 angle_hang_raw = 2048.0
 cart_counts_per_m = 8006.079027355623
-cart_sign = 1.0
+cart_sign = -1.0
 swap_fields = false
 
 [rail]

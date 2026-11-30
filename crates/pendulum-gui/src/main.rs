@@ -40,6 +40,8 @@ pub struct App {
     pub demo: Option<&'static str>,
     /// Collapsible panels (closed by default so the common controls fit on screen).
     pub show_lqr: bool,
+    /// Draw +x to the left (display and jog/push arrows only).
+    pub flip: bool,
     pub show_physics: bool,
 }
 
@@ -64,6 +66,7 @@ impl Default for App {
             calibrated_against: None,
             demo: None,
             show_lqr: false,
+            flip: false,
             show_physics: false,
         }
     }
@@ -116,6 +119,11 @@ impl App {
         self.truth = None;
     }
 
+    /// +1 if +x is drawn to the right, -1 if the view is flipped.
+    pub fn dir(&self) -> f64 {
+        if self.flip { -1.0 } else { 1.0 }
+    }
+
     pub fn mode(&self) -> ModeKind {
         self.client.last.as_ref().map(|t| t.mode).or(self.client.status.as_ref().map(|s| s.mode)).unwrap_or(ModeKind::Disabled)
     }
@@ -160,8 +168,8 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(t) if t == "s" => Command::SwingUp,
         Key::Text(t) if t == "c" => Command::Catch,
         Key::Text(t) if t == "d" => Command::DampDown,
-        Key::Left => Command::Jog { pwm: -250.0, duration: 0.15 },
-        Key::Right => Command::Jog { pwm: 250.0, duration: 0.15 },
+        Key::Left => Command::Jog { pwm: -250.0 * s.dir(), duration: 0.15 },
+        Key::Right => Command::Jog { pwm: 250.0 * s.dir(), duration: 0.15 },
         _ => return false,
     };
     s.send(cmd);
