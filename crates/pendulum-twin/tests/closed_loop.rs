@@ -453,3 +453,77 @@ fn deployed_config_swings_up() {
         }
     }
 }
+
+/// Identification on a stiff cart: the pulses must be strong enough to move it.
+#[test]
+fn stiff_cart_is_identified() {
+    for f in [1.5, 4.0, 6.0, 7.5] {
+        let mut p = TwinParams::default();
+        friction(&mut p, f);
+        p.encoder.flicker = 0.7;
+        let mut r = rig(p);
+        let rep = r.calibrate();
+        print_report(&rep);
+        assert!(rep.ok && rep.warnings.is_empty(), "friction {f}: {} {:?}", rep.message, rep.warnings);
+        let m = rep.calibration.unwrap().model;
+        // What decides how it moves: top speed per PWM, and the PWM lost to friction.
+        let (gain, lost) = (m.force_per_pwm / m.b_cart, m.fc_pos / m.force_per_pwm);
+        let (gain0, lost0) = (p.plant.force_per_pwm / p.plant.b_cart, f / p.plant.force_per_pwm);
+        assert!((gain / gain0 - 1.0).abs() < 0.15, "friction {f}: speed/PWM {gain:.5} vs {gain0:.5}");
+        assert!((lost - lost0).abs() < 20.0, "friction {f}: lost PWM {lost:.0} vs {lost0:.0}");
+        assert!((m.force_per_pwm / p.plant.force_per_pwm - 1.0).abs() < 0.3, "friction {f}: gain {}", m.force_per_pwm);
+    }
+}
+
+/// The real unit as calibrated: light, fast, 160 PWM lost to friction.
+fn light_rig(seed: u64) -> TwinParams {
+    let mut p = TwinParams::default();
+    let m = &mut p.plant;
+    (m.force_per_pwm, m.b_cart, m.fc_pos, m.fc_neg, m.f_static, m.act_tau) = (0.0136, 8.6, 2.2, 2.29, 2.53, 0.0038);
+    p.encoder.flicker = 0.7;
+    p.seed = seed;
+    p.angle.sign = if seed % 2 == 0 { 1.0 } else { -1.0 };
+    p.encoder.sign = if seed % 3 == 0 { 1.0 } else { -1.0 };
+    p
+}
+
+/// Big rod swings during calibration used to give the wrong angle sign (4 of 12 units like this
+/// one): the controllers then push the wrong way, into the end blocks.
+#[test]
+fn angle_sign_is_right_on_a_light_rig() {
+    for seed in 1..=12 {
+        let p = light_rig(seed);
+        let mut r = rig(p);
+        let rep = r.calibrate();
+        assert!(rep.ok, "seed {seed}: {}", rep.message);
+        assert_eq!(rep.calibration.unwrap().sensors.angle_sign, p.angle.sign, "seed {seed}");
+    }
+}
+
+/// Told about the end weight, calibration finds the real motor, and a hand catch holds.
+#[test]
+fn weighted_rod_is_identified_and_caught() {
+    for f in [1.5, 3.0, 5.0] {
+        for seed in 1..=3 {
+            let p = weighted_rig(seed, f);
+            let mut r = rig_cfg(p, deployed_config());
+            let rep = r.calibrate();
+            assert!(rep.ok, "friction {f} seed {seed}: {}", rep.message);
+            let g = rep.calibration.unwrap().model.force_per_pwm;
+            assert!((g / p.plant.force_per_pwm - 1.0).abs() < 0.2, "friction {f} seed {seed}: gain {g}");
+            let hits = r.twin.lock().unwrap().view().endstop_hits;
+            r.cmd.send(Command::Catch).unwrap();
+            r.twin.lock().unwrap().phys.hand = Some(0.0);
+            for _ in 0..200 {
+                r.run(0.02);
+                if r.mode() == ModeKind::Balance {
+                    break;
+                }
+            }
+            r.twin.lock().unwrap().phys.hand = None;
+            r.run(10.0);
+            assert_eq!(r.mode(), ModeKind::Balance, "friction {f} seed {seed}");
+            assert_eq!(r.twin.lock().unwrap().view().endstop_hits, hits, "touched an end");
+        }
+    }
+}
