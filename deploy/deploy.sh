@@ -73,7 +73,7 @@ say "build method: $METHOD"
 
 # Build id shown by the server and the GUI (the Pi and containers have no git history).
 BUILD_ID="$(git -C "$ROOT" rev-parse --short=7 HEAD 2>/dev/null || true)"
-if [[ -n "$BUILD_ID" && -n "$(git -C "$ROOT" status --porcelain -- crates Cargo.toml Cargo.lock ':!crates/*/examples' ':!crates/*/tests' 2>/dev/null)" ]]; then
+if [[ -n "$BUILD_ID" && -n "$(git -C "$ROOT" status --porcelain -- crates Cargo.toml Cargo.lock ':!crates/*/examples/*' ':!crates/*/tests/*' 2>/dev/null)" ]]; then
   BUILD_ID="$BUILD_ID-dirty"
 fi
 export PENDULUM_BUILD="$BUILD_ID" CROSS_BUILD_ENV_PASSTHROUGH=PENDULUM_BUILD

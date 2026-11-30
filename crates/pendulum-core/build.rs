@@ -16,7 +16,7 @@ fn main() {
     }
     let build = std::env::var("PENDULUM_BUILD").ok().filter(|s| !s.is_empty()).or_else(|| {
         let commit = git(&["rev-parse", "--short=7", "HEAD"])?;
-        let dirty = git(&["status", "--porcelain", "--", "crates", "Cargo.toml", "Cargo.lock", ":!crates/*/examples", ":!crates/*/tests"])?;
+        let dirty = git(&["status", "--porcelain", "--", "crates", "Cargo.toml", "Cargo.lock", ":!crates/*/examples/*", ":!crates/*/tests/*"])?;
         Some(if dirty.is_empty() { commit } else { format!("{commit}-dirty") })
     });
     println!("cargo:rustc-env=PENDULUM_BUILD={}", build.unwrap_or_else(|| "unknown".into()));
