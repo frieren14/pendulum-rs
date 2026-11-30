@@ -460,7 +460,7 @@ fn side(s: &App, k: &Kit, t: &tok::Theme) -> El {
         let physics = if s.show_physics { physics_panel(s, k, t) } else { vec![] };
         upper = upper.child(foldable("Hidden physics", s.show_physics, t, |s: &mut App| s.show_physics = !s.show_physics, physics));
     } else {
-        upper = upper.child(section("Connection", k, t, conn_panel(s, t)));
+        upper = upper.child(section("Connection", k, t, conn_panel(s, k, t)));
     }
     upper = upper.child(section("Calibration", k, t, calibration_panel(s, t)));
     let log = col()
@@ -483,7 +483,7 @@ fn side(s: &App, k: &Kit, t: &tok::Theme) -> El {
         .child(log)
 }
 
-fn scaled(t: &tok::Theme, key: &str, labeltxt: &str, value: f64, range: std::ops::RangeInclusive<f32>, shown: String, k: &Kit, set: fn(&mut TwinParams, f64)) -> El {
+fn scaled(t: &tok::Theme, key: &str, labeltxt: &str, value: f64, range: std::ops::RangeInclusive<f32>, shown: String, k: &Kit, set: fn(&mut TwinParams, &TwinParams, f64)) -> El {
     valued(
         labeltxt,
         shown,
@@ -495,7 +495,8 @@ fn scaled(t: &tok::Theme, key: &str, labeltxt: &str, value: f64, range: std::ops
             .width(290.0)
             .control_size(rune_kit::ControlSize::Small)
             .on_change(move |s: &mut App, v: f32, _d: bool| {
-                set(&mut s.twin, v as f64);
+                let base = s.base;
+                set(&mut s.twin, &base, v as f64);
                 if let Some(c) = &s.conn {
                     c.set_twin_params(s.twin);
                 }
@@ -564,31 +565,31 @@ fn twin_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
 }
 
 fn physics_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
-    let d = TwinParams::default();
+    let d = &s.base;
     let p = &s.twin;
     let mut v = vec![label("Changes apply live. Recalibrate after big changes.", t.text_secondary).wrap()];
-    v.push(scaled(t, "tw-gain", "Actuator force", p.plant.force_per_pwm / d.plant.force_per_pwm, 0.5..=1.5, format!("{:.4} N/PWM", p.plant.force_per_pwm), k, |p, x| p.plant.force_per_pwm = x * TwinParams::default().plant.force_per_pwm));
-    v.push(scaled(t, "tw-fric", "Cart Coulomb friction", p.plant.fc_pos / d.plant.fc_pos, 0.0..=3.0, format!("{:.2} / {:.2} N", p.plant.fc_pos, p.plant.fc_neg), k, |p, x| {
-        let d = TwinParams::default().plant;
+    v.push(scaled(t, "tw-gain", "Actuator force", p.plant.force_per_pwm / d.plant.force_per_pwm, 0.5..=1.5, format!("{:.4} N/PWM", p.plant.force_per_pwm), k, |p, d, x| p.plant.force_per_pwm = x * d.plant.force_per_pwm));
+    v.push(scaled(t, "tw-fric", "Cart Coulomb friction", p.plant.fc_pos / d.plant.fc_pos, 0.0..=3.0, format!("{:.2} / {:.2} N", p.plant.fc_pos, p.plant.fc_neg), k, |p, d, x| {
+        let d = d.plant;
         p.plant.fc_pos = x * d.fc_pos;
         p.plant.fc_neg = x * d.fc_neg;
         p.plant.f_static = x * d.f_static;
         p.plant.fc_off = x * d.fc_off;
         p.plant.f_static_off = x * d.f_static_off;
     }));
-    v.push(scaled(t, "tw-mass", "Rod mass", p.plant.m_pend / d.plant.m_pend, 0.6..=1.6, format!("{:.0} g", p.plant.m_pend * 1e3), k, |p, x| {
-        let d = TwinParams::default().plant;
+    v.push(scaled(t, "tw-mass", "Rod mass", p.plant.m_pend / d.plant.m_pend, 0.6..=1.6, format!("{:.0} g", p.plant.m_pend * 1e3), k, |p, d, x| {
+        let d = d.plant;
         p.plant.m_pend = x * d.m_pend;
         p.plant.j_com = x * d.j_com;
     }));
-    v.push(scaled(t, "tw-noise", "Angle sensor noise", p.angle.noise_std * 1e3, 0.0..=12.0, format!("{:.1} mrad", p.angle.noise_std * 1e3), k, |p, x| p.angle.noise_std = x * 1e-3));
-    v.push(scaled(t, "tw-delay", "Angle sensor delay", p.angle.delay * 1e3, 0.0..=40.0, format!("{:.1} ms", p.angle.delay * 1e3), k, |p, x| p.angle.delay = x * 1e-3));
-    v.push(scaled(t, "tw-dist", "Drive vibration", p.rod_disturbance, 0.0..=10.0, format!("{:.1} rad/s²", p.rod_disturbance), k, |p, x| p.rod_disturbance = x));
-    v.push(scaled(t, "tw-drop", "Lost replies", p.board.drop_prob * 100.0, 0.0..=10.0, format!("{:.1} %", p.board.drop_prob * 100.0), k, |p, x| p.board.drop_prob = x / 100.0));
+    v.push(scaled(t, "tw-noise", "Angle sensor noise", p.angle.noise_std * 1e3, 0.0..=12.0, format!("{:.1} mrad", p.angle.noise_std * 1e3), k, |p, _, x| p.angle.noise_std = x * 1e-3));
+    v.push(scaled(t, "tw-delay", "Angle sensor delay", p.angle.delay * 1e3, 0.0..=40.0, format!("{:.1} ms", p.angle.delay * 1e3), k, |p, _, x| p.angle.delay = x * 1e-3));
+    v.push(scaled(t, "tw-dist", "Drive vibration", p.rod_disturbance, 0.0..=10.0, format!("{:.1} rad/s²", p.rod_disturbance), k, |p, _, x| p.rod_disturbance = x));
+    v.push(scaled(t, "tw-drop", "Lost replies", p.board.drop_prob * 100.0, 0.0..=10.0, format!("{:.1} %", p.board.drop_prob * 100.0), k, |p, _, x| p.board.drop_prob = x / 100.0));
     v
 }
 
-fn conn_panel(s: &App, t: &tok::Theme) -> Vec<El> {
+fn conn_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
     let mut v = vec![];
     match (&s.conn, &s.client.status) {
         (Some(c), Some(st)) => {
@@ -606,6 +607,14 @@ fn conn_panel(s: &App, t: &tok::Theme) -> Vec<El> {
                 .color(t.text_secondary)
                 .wrap(),
             );
+            v.push(
+                Button::new("Simulate this rig")
+                    .variant(ButtonVariant::Outline)
+                    .disabled(s.rig_physics().is_none() || s.mode() != ModeKind::Disabled)
+                    .on_press(|s: &mut App| s.simulate_rig())
+                    .build(k),
+            );
+            v.push(label("The simulation uses this rig's calibrated physics, also next time. Needs a measured calibration and the motor off.", t.text_secondary).wrap());
         }
         (Some(c), None) => v.push(label(format!("{} — waiting for status…", c.session().describe()), t.text_secondary)),
         _ => v.push(label("Not connected. Start pendulum-server on the Pi (deploy/deploy.sh) and connect to it.", t.text_secondary).wrap()),

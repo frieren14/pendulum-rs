@@ -25,6 +25,8 @@ pub struct App {
     pub conn: Option<Conn>,
     pub client: ClientState,
     pub error: Option<String>,
+    /// Our rig: what the simulation and its sliders start from.
+    pub base: TwinParams,
     /// Physical truth of the simulated unit (editable).
     pub twin: TwinParams,
     pub spread: f32,
@@ -45,14 +47,16 @@ pub struct App {
 
 impl Default for App {
     fn default() -> Self {
+        let base = conn::load_rig();
         Self {
+            base,
             dark: true,
             source: 0,
             host: rune::TextEdit::new("raspberrypi.local:7878"),
             conn: None,
             client: ClientState::default(),
             error: None,
-            twin: TwinParams::default(),
+            twin: base,
             spread: 0.15,
             unit: 1,
             truth: None,
@@ -91,9 +95,39 @@ impl App {
         self.conn = Some(Conn::start_sim(self.twin));
     }
 
+    /// The connected rig's identified physics, if its calibration was really measured (a server that
+    /// could not identify the cart reports the published motor).
+    pub fn rig_physics(&self) -> Option<TwinParams> {
+        let st = self.client.status.as_ref()?;
+        let nominal = pendulum_core::PlantModel::default().force_per_pwm;
+        if self.source != 1 || self.conn.is_none() || !st.calibrated || (st.model.force_per_pwm / nominal - 1.0).abs() < 1e-9 {
+            return None;
+        }
+        let mut p = TwinParams::our_rig(&conn::deployed_config());
+        p.plant = st.model;
+        // Breakaway friction cannot be below the running friction.
+        p.plant.f_static = p.plant.f_static.max(p.plant.fc_pos).max(p.plant.fc_neg);
+        Some(p)
+    }
+
+    /// Simulate the connected rig, now and the next time the GUI starts. Motor off only: this
+    /// disconnects, taking this window's STOP button with it.
+    pub fn simulate_rig(&mut self) {
+        if self.mode() != ModeKind::Disabled {
+            return;
+        }
+        if let Some(p) = self.rig_physics() {
+            conn::save_rig(&p.plant);
+            self.base = p;
+            self.twin = p;
+            self.source = 0;
+            self.start_sim();
+        }
+    }
+
     pub fn new_unit(&mut self) {
         self.unit += 1;
-        self.twin = TwinParams::default().randomized(self.spread as f64, self.unit);
+        self.twin = self.base.randomized(self.spread as f64, self.unit);
         self.start_sim();
     }
 
@@ -188,8 +222,36 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pendulum_core::net::ServerMsg;
     use rune::{Env, Runtime};
     use std::time::Duration;
+
+    #[test]
+    fn simulate_rig_needs_a_measured_idle_rig() {
+        let mut app = init();
+        std::thread::sleep(Duration::from_millis(400));
+        app.client.poll(app.conn.as_ref().unwrap().session());
+        let mut st = app.client.status.clone().expect("status");
+        app.source = 1;
+        assert!(app.rig_physics().is_none(), "uncalibrated");
+        st.calibrated = true;
+        st.model.force_per_pwm = pendulum_core::PlantModel::default().force_per_pwm;
+        app.client.ingest(&ServerMsg::Status(Box::new(st.clone())));
+        assert!(app.rig_physics().is_none(), "published motor, not measured");
+        st.model.force_per_pwm = 0.02;
+        st.model.fc_pos = 5.2;
+        app.client.ingest(&ServerMsg::Status(Box::new(st)));
+        assert_eq!(app.rig_physics().expect("measured").plant.f_static, 5.2);
+        let mut t = app.client.last.clone().expect("telemetry");
+        t.mode = ModeKind::Balance;
+        app.client.ingest(&ServerMsg::Telemetry(t.clone()));
+        app.simulate_rig();
+        assert_eq!(app.source, 1, "motor on");
+        t.mode = ModeKind::Disabled;
+        app.client.ingest(&ServerMsg::Telemetry(t));
+        app.simulate_rig();
+        assert_eq!((app.source, app.twin.plant.fc_pos, app.base.plant.fc_pos), (0, 5.2, 5.2));
+    }
 
     /// The real GUI state and view against a live, real-time simulation:
     /// telemetry flows in through `poll`, and pressing STOP reaches the engine.

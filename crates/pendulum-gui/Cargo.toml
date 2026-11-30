@@ -8,3 +8,4 @@ pendulum-core = { version = "0.1.0", path = "../pendulum-core" }
 pendulum-twin = { version = "0.1.0", path = "../pendulum-twin" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "6594ff297957db4938f3afa36726e349555490b7" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "6594ff297957db4938f3afa36726e349555490b7" }
+toml = "1.2.3"

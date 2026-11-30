@@ -631,7 +631,8 @@ impl Calibrator {
                 // Ramp the amplitude (up to 2x) so high-friction units still get the rod going.
                 let a = (self.cfg.excite_pwm * (1.0 + 0.15 * el / period)).min(2.0 * self.cfg.excite_pwm);
                 let drive = (w * el).sin();
-                let pwm = a * drive + 0.3 * pos.step(&model, x, self.vel, 0.0);
+                // A stiff cart needs its extra starting force here too, or it hardly moves.
+                let pwm = a * drive + self.extra * (5.0 * drive).clamp(-1.0, 1.0) + 0.3 * pos.step(&model, x, self.vel, 0.0);
                 self.run(pwm, true)
             }
             Phase::RodFree => {

@@ -4,8 +4,43 @@
 
 use pendulum_core::config::Config;
 use pendulum_core::net::{Session, TcpSession};
+use pendulum_core::PlantModel;
 use pendulum_twin::local::LocalSim;
 use pendulum_twin::{External, SharedTwin, TwinParams, TwinView};
+
+/// The config the Pi runs (deploy/pendulum.toml).
+pub fn deployed_config() -> Config {
+    toml::from_str(include_str!("../../../deploy/pendulum.toml")).expect("deploy/pendulum.toml")
+}
+
+/// Where the last calibrated physics of the real rig are kept for the simulation (not in tests).
+fn rig_file() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+    Some(dir.join("pendulum-gui").join("rig.toml"))
+}
+
+/// Our rig as last calibrated, or the built-in numbers.
+pub fn load_rig() -> TwinParams {
+    let mut p = TwinParams::our_rig(&deployed_config());
+    if let Some(m) = rig_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| toml::from_str(&s).ok()) {
+        p.plant = m;
+    }
+    p
+}
+
+pub fn save_rig(m: &PlantModel) {
+    let Some(f) = rig_file() else { return };
+    let Ok(s) = toml::to_string_pretty(m) else { return };
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(f, s); // only a convenience: the button still works without it
+}
 
 pub enum Conn {
     Sim(LocalSim),
@@ -14,7 +49,7 @@ pub enum Conn {
 
 impl Conn {
     pub fn start_sim(params: TwinParams) -> Conn {
-        Conn::Sim(LocalSim::start(params, Config::default(), None, 2))
+        Conn::Sim(LocalSim::start(params, deployed_config(), None, 2))
     }
 
     pub fn connect(host: &str) -> Result<Conn, String> {

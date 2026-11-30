@@ -2981,6 +2981,7 @@ dependencies = [
  "pendulum-twin",
  "rune",
  "rune-kit",
+ "toml",
 ]
 
 [[package]]

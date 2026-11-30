@@ -158,6 +158,20 @@ impl TwinParams {
         p
     }
 
+    /// Our rig: the rod of the config, and the motor as calibrated on 2026-11-30 (friction takes about
+    /// 160 PWM, so small commands hardly move the cart). That calibration assumed the bare rod, so
+    /// prefer a newer one (GUI: "Simulate this rig").
+    pub fn our_rig(cfg: &pendulum_core::Config) -> Self {
+        let mut p = Self::default();
+        let m = &mut p.plant;
+        (m.m_cart, m.m_pend, m.l_com, m.j_com) = (cfg.model.m_cart, cfg.model.m_pend, cfg.model.l_com, cfg.model.j_com);
+        (m.force_per_pwm, m.b_cart, m.act_tau) = (0.0136, 8.6, 0.0038);
+        (m.fc_pos, m.fc_neg, m.f_static) = (2.2, 2.29, 2.53);
+        p.angle.hang_raw = 1348.0;
+        p.encoder.flicker = 0.7;
+        p
+    }
+
     /// Unit-to-unit variation: scale physical parameters by up to ±`spread` (0.1 = ±10 %),
     /// and randomise the installation (sensor zero, signs, start position).
     pub fn randomized(&self, spread: f64, seed: u64) -> Self {
