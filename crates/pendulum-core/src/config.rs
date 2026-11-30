@@ -229,7 +229,7 @@ impl Default for CalibrationConfig {
     fn default() -> Self {
         Self {
             find_range: true,
-            home_pwm: 230.0,
+            home_pwm: 300.0,
             settle_timeout_s: 90.0,
             excite_pwm: 160.0,
             file: "calibration.toml".into(),

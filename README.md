@@ -242,14 +242,15 @@ GUI fades the cart and shows a banner until then.
    angle reading. This defines the angle zero.
 2. **Motor direction**: short +250 PWM pulse; positive x is defined as the direction positive PWM
    drives the cart.
-3. **Range**: drives at PWM 230 into the − end stop and then the + end stop, detecting the stall.
+3. **Range**: drives at PWM 300 into the − end stop and then the + end stop, detecting the stall.
    This gives the travel in counts, counts/m, and the centre.
 4. **Centre**: moves to the middle.
-5. **Cart identification**: ten PWM pulses with re-centring; fits actuator gain, lag, viscous and
+5. **Starting force**: slow PWM ramp each way; a stiff cart gets stronger pulses in the next two steps.
+6. **Cart identification**: ten PWM pulses with re-centring; fits actuator gain, lag, viscous and
    Coulomb friction.
-6. **Rod excitation**: shakes the cart at the rod's resonance until the swing grows (this also gives
+7. **Rod excitation**: shakes the cart at the rod's resonance until the swing grows (this also gives
    the angle sensor's sign).
-7. **Free swing**: holds the cart for 6 s and fits the rod's natural frequency and damping.
+8. **Free swing**: holds the cart for 6 s and fits the rod's natural frequency and damping.
 
 The result is applied immediately (the LQR is redesigned for the identified model) and saved to
 `calibration.file`. It survives restarts, but **homing does not**: run **Home** after every
@@ -284,7 +285,7 @@ unknown). The cart then runs into an end stop until the stall is noticed. This i
 supply must be reachable.
 
 During **Calibrate** and **Home** the cart deliberately drives into both end blocks at moderate
-speed (PWM 230, about 0.2 m/s). Keep hands, cables and objects off the rail. During swing-up the rod
+speed (PWM 300, about 0.3 m/s). Keep hands, cables and objects off the rail. During swing-up the rod
 sweeps a 0.85 m circle around the pivot, below and above the rail, so keep that space clear.
 
 ---
@@ -309,7 +310,7 @@ changes are **not saved**. Copy good values into the config file.
 | `rail.swing_limit_m` | 0.20 | 0.15…0.22 | swing-up travel |
 | `rail.hard_limit_m` | 0.30 | ≤ measured travel/2 − 0.025 | fault limit |
 | `estimator.r_angle` | 0.0045 rad | 0.003…0.01 | trust in the angle sensor |
-| `calibration.home_pwm` | 230 | 180…300 | end-stop seeking speed |
+| `calibration.home_pwm` | 300 | 180…300 | end-stop seeking speed |
 | `control.rate_hz` | 250 | 200…250 | loop rate (one board exchange per tick) |
 
 Tuning workflow: try the change in the GUI's Simulation mode first, on several **New unit**s. Then

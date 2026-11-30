@@ -395,3 +395,91 @@ fn centring_survives_encoder_flicker() {
     r.run(25.0);
     assert!(r.engine.status().homed, "oscillating cart: {:?}", r.engine.status().fault);
 }
+
+/// Calibrate with extra friction [N] beyond `from` m on the + side (a tight spot on the rail).
+fn calibrate_with_tight_side(from: f64, hold: f64, release_after: Option<f64>) -> CalReport {
+    let p = TwinParams::default();
+    let mut r = rig(p);
+    r.cmd.send(Command::Calibrate).unwrap();
+    let mut since = None;
+    for _ in 0..6000 {
+        r.run(0.02);
+        let now = r.clock.now();
+        {
+            let mut tw = r.twin.lock().unwrap();
+            let s = tw.view().state;
+            let mut q = p;
+            if s.x > from && s.x < from + 0.02 {
+                let t0 = *since.get_or_insert(now);
+                if release_after.map_or(true, |d| now - t0 < d) {
+                    friction(&mut q, hold);
+                }
+            }
+            tw.set_params(q);
+        }
+        for m in r.drain() {
+            if let ServerMsg::Calibration(rep) = &*m {
+                return (**rep).clone();
+            }
+        }
+    }
+    panic!("calibration did not finish");
+}
+
+/// A cart stuck short of the end block must not be taken for the end of the rail: centre,
+/// scale and every rail limit would be wrong.
+#[test]
+fn cart_stuck_short_of_the_end_is_refused() {
+    for from in [0.12, 0.18, 0.22, 0.25] {
+        let rep = calibrate_with_tight_side(from, 20.0, None);
+        assert!(!rep.ok, "accepted a false end stop at x = {from}: {:?}", rep.notes);
+        assert!(rep.message.contains("did not reach both end stops"), "{}", rep.message);
+    }
+}
+
+/// A brief hang-up on the way is not the end.
+#[test]
+fn brief_sticking_is_not_an_end_stop() {
+    let rep = calibrate_with_tight_side(0.2, 20.0, Some(0.6));
+    assert!(rep.ok, "{}", rep.message);
+    let cpm = rep.calibration.unwrap().sensors.cart_counts_per_m;
+    assert!((cpm / TwinParams::default().encoder.counts_per_m - 1.0).abs() < 0.03, "{cpm}");
+}
+
+/// Identification on a stiff cart: the pulses must be strong enough to move it.
+#[test]
+fn stiff_cart_is_identified() {
+    for f in [1.5, 4.0, 6.0, 7.5] {
+        let mut p = TwinParams::default();
+        friction(&mut p, f);
+        p.encoder.flicker = 0.7;
+        let mut r = rig(p);
+        let rep = r.calibrate();
+        print_report(&rep);
+        assert!(rep.ok && rep.warnings.is_empty(), "friction {f}: {} {:?}", rep.message, rep.warnings);
+        let m = rep.calibration.unwrap().model;
+        // What decides how it moves: top speed per PWM, and the PWM lost to friction.
+        let (gain, lost) = (m.force_per_pwm / m.b_cart, m.fc_pos / m.force_per_pwm);
+        let (gain0, lost0) = (p.plant.force_per_pwm / p.plant.b_cart, f / p.plant.force_per_pwm);
+        assert!((gain / gain0 - 1.0).abs() < 0.15, "friction {f}: speed/PWM {gain:.5} vs {gain0:.5}");
+        assert!((lost - lost0).abs() < 20.0, "friction {f}: lost PWM {lost:.0} vs {lost0:.0}");
+        assert!((m.force_per_pwm / p.plant.force_per_pwm - 1.0).abs() < 0.3, "friction {f}: gain {}", m.force_per_pwm);
+    }
+}
+
+/// A fast actuator used to make the cart fit fail (force/pwm 0.18, viscous rate 200 on the real unit).
+#[test]
+fn fast_actuator_is_identified() {
+    let mut p = TwinParams::default();
+    friction(&mut p, 6.0);
+    p.plant.act_tau *= 0.15;
+    p.encoder.flicker = 0.7;
+    let mut r = rig(p);
+    let rep = r.calibrate();
+    print_report(&rep);
+    assert!(rep.ok && rep.warnings.is_empty(), "{} {:?}", rep.message, rep.warnings);
+    let m = rep.calibration.unwrap().model;
+    let (gain, gain0) = (m.force_per_pwm / m.b_cart, p.plant.force_per_pwm / p.plant.b_cart);
+    assert!((gain / gain0 - 1.0).abs() < 0.15, "{gain} vs {gain0}");
+    assert!(m.act_tau < 0.012, "lag {}", m.act_tau);
+}

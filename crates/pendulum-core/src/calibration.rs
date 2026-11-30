@@ -8,12 +8,14 @@
 //!                 counts/m, centre. (Skipped if `find_range = false`: the
 //!                 cart is assumed to be centred by hand.)
 //! 4. **Centre**   PD move to the middle.
-//! 5. **CartId**   PWM steps/pulses -> actuator gain, lag, delay, viscous and
+//! 5. **Breakaway** slow PWM ramp each way -> PWM the cart needs to move; a stiff cart gets
+//!                 that much more in steps 6 and 7.
+//! 6. **CartId**   PWM steps/pulses -> actuator gain, lag, delay, viscous and
 //!                 Coulomb friction (equation-error least squares over a grid
 //!                 of lag/delay values).
-//! 6. **RodExcite** cart shaken at the rod's nominal resonance -> sign of the
+//! 7. **RodExcite** cart shaken at the rod's nominal resonance -> sign of the
 //!                 angle sensor relative to cart motion.
-//! 7. **RodFree**  cart held, rod swings freely -> natural frequency and
+//! 8. **RodFree**  cart held, rod swings freely -> natural frequency and
 //!                 damping -> rod inertia and pivot friction.
 //!
 //! "Home" runs only steps 3-4 (plus 2 if the cart sign is unknown).
@@ -66,7 +68,6 @@ struct Sample {
     counts: i64,
     /// PWM acting from this sample time on (command applied at the board at `t`).
     pwm: f64,
-    enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -76,6 +77,7 @@ enum Phase {
     SeekNeg,
     SeekPos,
     Centre,
+    Breakaway,
     CartId,
     RodExcite,
     RodFree,
@@ -90,6 +92,7 @@ impl Phase {
             Phase::SeekNeg => "seeking - end stop",
             Phase::SeekPos => "seeking + end stop",
             Phase::Centre => "moving to centre",
+            Phase::Breakaway => "measuring starting force",
             Phase::CartId => "identifying cart dynamics",
             Phase::RodExcite => "exciting rod",
             Phase::RodFree => "recording free swing",
@@ -140,9 +143,20 @@ pub struct Calibrator {
     /// Encoder reading where the current end-stop search started, and its recent movement.
     seek_from: i64,
     seek_moved: i64,
+    /// Consecutive 0.25 s windows without movement.
+    seek_still: u32,
+    /// End of the direction test pulse.
+    pulse_end: Option<f64>,
+    /// PWM needed to start the cart (worst direction), and what that adds to the pulses.
+    breakaway: f64,
+    extra: f64,
     prog_idx: usize,
     prog_stage: u8,
     stage_start: f64,
+    /// The motor is off; fit on the next step.
+    fit_pending: bool,
+    /// Log index where each identification pulse starts.
+    pulse_starts: Vec<usize>,
     cart_id_range: (usize, usize),
     excite_range: (usize, usize),
     free_range: (usize, usize),
@@ -184,9 +198,15 @@ impl Calibrator {
             stuck_x: f64::NAN,
             seek_from: 0,
             seek_moved: 0,
+            seek_still: 0,
+            pulse_end: None,
+            breakaway: 0.0,
+            extra: 0.0,
             prog_idx: 0,
             prog_stage: 0,
             stage_start: 0.0,
+            fit_pending: false,
+            pulse_starts: vec![],
             cart_id_range: (0, 0),
             excite_range: (0, 0),
             free_range: (0, 0),
@@ -212,6 +232,7 @@ impl Calibrator {
             Phase::SeekNeg,
             Phase::SeekPos,
             Phase::Centre,
+            Phase::Breakaway,
             Phase::CartId,
             Phase::RodExcite,
             Phase::RodFree,
@@ -300,7 +321,6 @@ impl Calibrator {
             raw: inp.raw_angle,
             counts: inp.counts,
             pwm: self.last_cmd.0,
-            enabled: self.last_cmd.1,
         });
         let x = self.x_of(inp.counts);
         if let Some((tp, xp)) = self.prev {
@@ -347,13 +367,18 @@ impl Calibrator {
                 self.run(0.0, false)
             }
             Phase::CartSign => {
-                if el < 0.12 {
-                    return self.run(250.0, true);
-                }
-                if el < 0.5 {
+                let d = inp.counts - self.c_start;
+                // A stiff cart gets a longer pulse, until it has clearly moved.
+                let Some(end) = self.pulse_end else {
+                    if el < 0.12 || (d.abs() < 60 && el < 0.4) {
+                        return self.run(250.0, true);
+                    }
+                    self.pulse_end = Some(el);
+                    return self.run(0.0, true);
+                };
+                if el < end + 0.38 {
                     return self.run(0.0, true);
                 }
-                let d = inp.counts - self.c_start;
                 if d.abs() < 30 {
                     return self.fail(format!(
                         "cart did not move on a +250 PWM pulse (Δ = {d} counts). Check motor power, \
@@ -370,7 +395,7 @@ impl Calibrator {
                 } else {
                     self.zero = self.c_start;
                     self.report.notes.push("range search disabled: start position taken as centre".into());
-                    let next = if self.kind == CalKind::Home { Phase::Done } else { Phase::CartId };
+                    let next = if self.kind == CalKind::Home { Phase::Done } else { Phase::Breakaway };
                     self.goto(next, inp.t);
                     self.stage_start = inp.t;
                 }
@@ -398,7 +423,10 @@ impl Calibrator {
                 if inp.t - self.stall_ref.0 >= 0.25 {
                     let moved = (inp.counts - self.stall_ref.1).abs();
                     self.seek_moved = moved;
-                    if el > 0.5 && moved < 4 {
+                    // A sticking cart can pause on the way: only 1 s without movement is an end stop.
+                    self.seek_still = if el > 0.5 && moved < 4 { self.seek_still + 1 } else { 0 };
+                    if self.seek_still >= 4 {
+                        self.seek_still = 0;
                         if self.phase == Phase::SeekNeg {
                             self.c_min = Some(inp.counts);
                             self.goto(Phase::SeekPos, inp.t);
@@ -411,7 +439,9 @@ impl Calibrator {
                         let span = (b - a).abs() as f64;
                         let cpm = span / self.rail.travel_m;
                         let nominal = SensorConfig::default().cart_counts_per_m;
-                        if (cpm / nominal - 1.0).abs() < 0.35 {
+                        // Counts per metre are set by the pulley, so a short span means the cart stuck before
+                        // an end: the centre, scale and rail limits would all be wrong.
+                        if (cpm / nominal - 1.0).abs() < 0.09 {
                             self.sensors.cart_counts_per_m = cpm;
                             self.report.notes.push(format!(
                                 "travel {:.0} counts -> {:.1} counts/m (for {:.3} m travel)",
@@ -419,9 +449,10 @@ impl Calibrator {
                             ));
                         } else {
                             return self.fail(format!(
-                                "end-to-end travel measured {span:.0} encoder counts ({cpm:.0} counts/m for rail.travel_m = {:.3} m), \
+                                "end-to-end travel measured {span:.0} encoder counts, {:.3} m ({cpm:.0} counts/m for rail.travel_m = {:.3} m), \
                                  expected about {:.0} counts. Either the cart did not reach both end stops, rail.travel_m is wrong, \
                                  or the reply fields are swapped (sensors.swap_fields).",
+                                span / nominal,
                                 self.rail.travel_m,
                                 nominal * self.rail.travel_m
                             ));
@@ -453,15 +484,56 @@ impl Calibrator {
                         self.report.notes.push(format!("stopped {:+.1} mm from the centre", x * 1e3));
                     }
                     let done = self.kind == CalKind::Home || self.free_range.1 > 0;
-                    let next = if done { Phase::Done } else { Phase::CartId };
+                    let next = if done { Phase::Done } else { Phase::Breakaway };
+                    self.prog_stage = 0;
                     self.goto(next, inp.t);
                     self.stage_start = inp.t;
                     if next == Phase::Done {
-                        return self.finish();
+                        // The fit takes a while: switch the motor off first.
+                        self.fit_pending = true;
+                        return self.run(0.0, false);
                     }
                     return self.run(0.0, true);
                 }
                 self.run(pwm, true)
+            }
+            Phase::Breakaway => {
+                // Stage 0/2: rest. Stage 1/3: ramp +/- until the cart has moved 1 mm.
+                let st = inp.t - self.stage_start;
+                let ramping = self.prog_stage % 2 == 1;
+                if !ramping {
+                    if st >= 0.4 {
+                        self.prog_stage += 1;
+                        self.stage_start = inp.t;
+                        self.c_start = inp.counts;
+                    }
+                    return self.run(0.0, true);
+                }
+                let dir = if self.prog_stage == 1 { 1.0 } else { -1.0 };
+                let pwm = 150.0 * st;
+                if (inp.counts - self.c_start).abs() >= 8 {
+                    self.breakaway = self.breakaway.max(self.last_cmd.0.abs());
+                    self.prog_stage += 1;
+                    self.stage_start = inp.t;
+                    if self.prog_stage == 4 {
+                        // The pulse program suits a cart that starts at up to 90 PWM.
+                        self.extra = (self.breakaway - 90.0).clamp(0.0, 200.0);
+                        self.report.notes.push(format!(
+                            "cart starts moving at {:.0} PWM (pulses raised by {:.0})",
+                            self.breakaway, self.extra
+                        ));
+                        self.prog_stage = 0;
+                        self.goto(Phase::CartId, inp.t);
+                    }
+                    return self.run(0.0, true);
+                }
+                if pwm > 300.0 {
+                    return self.fail(format!(
+                        "cart did not start moving at {:+.0} PWM near the centre: check for drag, the belt and the 12 V supply",
+                        dir * 300.0
+                    ));
+                }
+                self.run(dir * pwm, true)
             }
             Phase::CartId => {
                 if self.cart_id_range.0 == 0 {
@@ -471,9 +543,22 @@ impl Calibrator {
                     return self.fail(format!("cart left the safe range during identification (x = {x:.3} m)"));
                 }
                 let (pwm, dur) = CART_PROGRAM[self.prog_idx];
+                let pwm = pwm + self.extra * pwm.signum();
                 let st = inp.t - self.stage_start;
                 let out = match self.prog_stage {
+                    // At rest with no force left, so that the fit knows where each pulse starts.
                     0 => {
+                        if st >= 0.3 {
+                            self.prog_stage = 3;
+                            self.stage_start = inp.t;
+                            // This command acts from the sample just logged.
+                            self.pulse_starts.push(self.log.len());
+                            pwm
+                        } else {
+                            0.0
+                        }
+                    }
+                    3 => {
                         if st >= dur {
                             self.prog_stage = 1;
                             self.stage_start = inp.t;
@@ -507,6 +592,9 @@ impl Calibrator {
                 self.run(out, true)
             }
             Phase::RodExcite => {
+                if x.abs() > self.rail.hard_limit_m {
+                    return self.fail(format!("cart left the safe range while exciting the rod (x = {x:.3} m)"));
+                }
                 let w = model.omega0();
                 let period = TAU / w;
                 // Excite at the nominal resonance until the rod really swings: a fixed-phase
@@ -542,7 +630,8 @@ impl Calibrator {
                 }
                 // Ramp the amplitude (up to 2x) so high-friction units still get the rod going.
                 let a = (self.cfg.excite_pwm * (1.0 + 0.15 * el / period)).min(2.0 * self.cfg.excite_pwm);
-                let pwm = a * (w * el).sin() + 0.3 * pos.step(&model, x, self.vel, 0.0);
+                let drive = (w * el).sin();
+                let pwm = a * drive + self.extra * (5.0 * drive).clamp(-1.0, 1.0) + 0.3 * pos.step(&model, x, self.vel, 0.0);
                 self.run(pwm, true)
             }
             Phase::RodFree => {
@@ -555,7 +644,16 @@ impl Calibrator {
                 // Hold the cart (enabled, zero PWM: back-EMF + friction hold it in place).
                 self.run(0.0, true)
             }
-            Phase::Done => CalAction::Finished,
+            Phase::Done => {
+                if self.fit_pending {
+                    if el < 0.1 {
+                        return self.run(0.0, false);
+                    }
+                    self.fit_pending = false;
+                    return self.finish();
+                }
+                CalAction::Finished
+            }
         }
     }
 
@@ -592,112 +690,147 @@ impl Calibrator {
         CalAction::Finished
     }
 
-    /// Cart: a = α·u_f − β·v − γ⁺·[v>0] + γ⁻·[v<0], u_f = lag(delay(pwm)).
+    /// Cart model from the pulse responses: simulate the cart (lag, viscous and Coulomb friction,
+    /// the measured starting force) and fit its position. No differentiation, so encoder
+    /// resolution and flicker hardly matter.
     fn fit_cart(&mut self, model: &mut PlantModel) -> Result<(), String> {
-        let (i0, i1) = self.cart_id_range;
-        if i1 <= i0 + 200 {
-            return Err("not enough data".into());
+        struct Pulse {
+            /// (dt to next sample, commanded PWM, measured x - x0, effective mass, rod force)
+            s: Vec<(f64, f64, f64, f64, f64)>,
+            v0: f64,
         }
-        let seg = &self.log[i0..i1];
-        let t: Vec<f64> = seg.iter().map(|s| s.t).collect();
-        let x: Vec<f64> = seg.iter().map(|s| self.x_of(s.counts)).collect();
-        let (v, a) = sg_derivs(&t, &x, 7);
-        let mut best: Option<(f64, f64, f64, [f64; 4], f64)> = None;
-        let mut tau = 0.005;
-        while tau <= 0.090 {
-            for &delay in &[0.0, 0.001, 0.002, 0.004, 0.006, 0.008, 0.010] {
-                let uf = lagged_input(seg, tau, delay);
-                // Normal equations over moving samples.
-                let mut ata = [[0.0; 4]; 4];
-                let mut atb = [0.0; 4];
-                let mut n = 0;
-                for k in 4..seg.len() - 4 {
-                    if v[k].abs() < 0.02 || !seg[k].enabled {
-                        continue;
+        let nom = self.nominal;
+        // Hanging rod at φ (as measured; sign unknown yet), any amplitude:
+        // (M - ml²cos²φ/J)·a = F - friction - ml·sinφ·(φ̇² + ω0²·cosφ)
+        let ml = nom.m_pend * nom.l_com;
+        let (m_tot, m_rod, w02) = (nom.m_cart + nom.m_pend, ml * ml / nom.j_pivot(), nom.omega0().powi(2));
+        let hang = self.hang_raw.unwrap_or(0.0);
+        let cpr = self.sensors.angle_counts_per_rev;
+        let late = (nom.angle_delay / 0.004).round() as usize;
+        let k_x = self.sensors.cart_sign / self.sensors.cart_counts_per_m;
+        let mut pulses = vec![];
+        for (n, &i0) in self.pulse_starts.iter().enumerate() {
+            let dur = CART_PROGRAM[n].1 + 0.35;
+            let i1 = (i0..self.log.len()).find(|&i| self.log[i].t - self.log[i0].t > dur).unwrap_or(self.log.len());
+            if i1 < i0 + 30 || i0 < 5 {
+                continue;
+            }
+            let l = &self.log;
+            let v0 = k_x * (l[i0].counts - l[i0 - 5].counts) as f64 / (l[i0].t - l[i0 - 5].t);
+            let s = (i0..i1 - 1)
+                .map(|i| {
+                    let phi = |n: usize| wrap_pi((l[n.min(l.len() - 1)].raw as f64 - hang) * TAU / cpr);
+                    let n = i + late;
+                    let (n0, n1) = (n.saturating_sub(4), (n + 4).min(l.len() - 1));
+                    let w = wrap_pi(phi(n1) - phi(n0)) / (l[n1].t - l[n0].t).max(1e-3);
+                    let (sn, c) = phi(n).sin_cos();
+                    (
+                        l[i + 1].t - l[i].t,
+                        l[i].pwm,
+                        k_x * (l[i].counts - l[i0].counts) as f64,
+                        m_tot - m_rod * c * c,
+                        -ml * sn * (w * w + w02 * c),
+                    )
+                })
+                .collect();
+            pulses.push(Pulse { s, v0: if v0.abs() < 0.03 { 0.0 } else { v0 } });
+        }
+        if pulses.len() < 6 {
+            return Err("not enough pulses".into());
+        }
+        let brk = self.breakaway;
+        // Well-determined quantities first, so that the search is not one long valley:
+        // p = ln(speed per PWM / nominal), PWM lost to friction +/- [100], ln(drag/nominal), ln(lag/nominal)
+        let unpack = |p: &[f64; 5]| {
+            let b = nom.b_cart * p[3].exp();
+            let g = nom.force_per_pwm / nom.b_cart * p[0].exp() * b;
+            (g, b, g * 100.0 * p[1].abs(), g * 100.0 * p[2].abs(), nom.act_tau * p[4].exp())
+        };
+        let run = |p: &[f64; 5], rod: f64, mut f: Option<&mut dyn FnMut(f64, f64)>| -> f64 {
+            let (g, b, fp, fn_, tau) = unpack(p);
+            let fs = (g * brk).max(fp.max(fn_));
+            let mut sse = 0.0;
+            let mut n = 0.0;
+            for pu in &pulses {
+                let (mut x, mut v, mut fo) = (0.0f64, pu.v0, 0.0f64);
+                for &(dt, pwm, xm, m_eff, f_rod) in &pu.s {
+                    sse += (x - xm).powi(2);
+                    n += 1.0;
+                    if let Some(cb) = f.as_mut() {
+                        cb(x, xm);
                     }
-                    let row = [uf[k], -v[k], if v[k] > 0.0 { -1.0 } else { 0.0 }, if v[k] < 0.0 { 1.0 } else { 0.0 }];
-                    for i in 0..4 {
-                        for j in 0..4 {
-                            ata[i][j] += row[i] * row[j];
+                    let k = (dt / 0.001).ceil().max(1.0);
+                    let h = dt / k;
+                    let lag = 1.0 - (-h / tau).exp();
+                    for _ in 0..k as usize {
+                        fo += (g * pwm - fo) * lag;
+                        let fa = fo + rod * f_rod;
+                        if v == 0.0 && fa.abs() <= fs {
+                            continue;
                         }
-                        atb[i] += row[i] * a[k];
+                        let dir = if v != 0.0 { v.signum() } else { fa.signum() };
+                        let fc = if dir > 0.0 { fp } else { fn_ };
+                        // Implicit in the viscous term.
+                        let vn = (v + h * (fa - fc * dir) / m_eff) / (1.0 + h * b / m_eff);
+                        v = if v != 0.0 && vn * v < 0.0 { 0.0 } else { vn };
+                        x += h * v;
                     }
-                    n += 1;
-                }
-                if n < 100 {
-                    continue;
-                }
-                let Some(p) = solve4(ata, atb) else { continue };
-                let mut sse = 0.0;
-                let mut sst = 0.0;
-                let mut mean = 0.0;
-                let mut cnt = 0.0;
-                for k in 4..seg.len() - 4 {
-                    if v[k].abs() >= 0.02 && seg[k].enabled {
-                        mean += a[k];
-                        cnt += 1.0;
-                    }
-                }
-                mean /= cnt;
-                for k in 4..seg.len() - 4 {
-                    if v[k].abs() < 0.02 || !seg[k].enabled {
-                        continue;
-                    }
-                    let pred = p[0] * uf[k] - p[1] * v[k] - if v[k] > 0.0 { p[2] } else { 0.0 } + if v[k] < 0.0 { p[3] } else { 0.0 };
-                    sse += (a[k] - pred).powi(2);
-                    sst += (a[k] - mean).powi(2);
-                }
-                let r2 = 1.0 - sse / sst;
-                if best.map_or(true, |b| sse < b.0) {
-                    best = Some((sse, tau, delay, p, r2));
                 }
             }
-            tau += 0.0025;
-        }
-        let (_, mut tau, delay, mut p, r2) = best.ok_or("no valid fit")?;
-        // The two cart poles (1/τ_actuator and B/M) are interchangeable in the
-        // PWM→velocity response, so the data cannot say which is which. Keep
-        // the DC gain and friction/viscous ratio, and pick the assignment that
-        // is closer to the nominal model.
-        let m_eff = self.nominal.m_cart + self.nominal.m_pend;
-        {
-            let beta_nom = self.nominal.b_cart / m_eff;
-            let tau_nom = self.nominal.act_tau;
-            let cost = |tau: f64, beta: f64| (tau / tau_nom).ln().abs() + (beta / beta_nom).ln().abs();
-            let (beta_s, tau_s) = (1.0 / tau, 1.0 / p[1]);
-            if p[1] > 0.0 && cost(tau_s, beta_s) < cost(tau, p[1]) {
-                let scale = beta_s / p[1];
-                p = [p[0] * scale, beta_s, p[2] * scale, p[3] * scale];
-                tau = tau_s;
-                self.report.notes.push(
-                    "cart poles swapped to match the nominal model (actuator lag vs. M/B are not separable from cart data)".into(),
-                );
+            // Weak pull to the nominal lag and drag, which position data separate poorly.
+            let prior = 0.02 * (p[3].powi(2) + p[4].powi(2));
+            (sse / n).sqrt() * 1e3 + prior
+        };
+        let mut best: Option<([f64; 5], f64, f64)> = None;
+        for (lost, b, t) in [(0.4, 0.0, 0.0), (1.3, 0.0, 0.0), (0.4, 0.0, -1.5), (1.3, 0.0, -1.5), (0.8, 0.6, -0.7), (0.8, -0.6, -0.7)] {
+            for rod in [1.0, -1.0] {
+                let p = nelder_mead(|q| run(q, rod, None), [0.0, lost, lost, b, t], [0.2, 0.3, 0.3, 0.4, 0.5], 200);
+                let c = run(&p, rod, None);
+                if best.as_ref().map_or(true, |b| c < b.1) {
+                    best = Some((p, c, rod));
+                }
             }
         }
-        let fpp = p[0] * m_eff;
-        if !(0.3..3.0).contains(&(fpp / self.nominal.force_per_pwm)) || p[1] <= 0.0 {
-            return Err(format!("implausible fit (force/pwm {fpp:.4}, β {:.2})", p[1]));
+        // Restart from the best point until it stops improving.
+        if let Some((p, c, rod)) = best.as_mut() {
+            let rod = *rod;
+            for k in 0..8 {
+                let s = if k % 2 == 0 { 1.0 } else { -0.5 };
+                let q = nelder_mead(|q| run(q, rod, None), *p, [0.1 * s, 0.1 * s, 0.1 * s, 0.3 * s, 0.3 * s], 200);
+                let cq = run(&q, rod, None);
+                let done = cq > *c - 1e-4 && k > 1;
+                if cq < *c {
+                    (*p, *c) = (q, cq);
+                }
+                if done {
+                    break;
+                }
+            }
         }
-        model.force_per_pwm = fpp;
-        model.b_cart = p[1] * m_eff;
-        model.fc_pos = (p[2] * m_eff).max(0.0);
-        model.fc_neg = (p[3] * m_eff).max(0.0);
+        let (p, _, rod) = best.ok_or("no fit")?;
+        let (g, b, fp, fn_, tau) = unpack(&p);
+        let (mut e2, mut t2, mut worst) = (0.0, 0.0, 0.0f64);
+        run(&p, rod, Some(&mut |x, xm| {
+            e2 += (x - xm).powi(2);
+            t2 += xm * xm;
+            worst = worst.max((x - xm).abs());
+        }));
+        let r2 = 1.0 - e2 / t2;
+        let rat = g / nom.force_per_pwm;
+        if !(0.3..3.0).contains(&rat) || r2 < 0.95 {
+            return Err(format!("poor fit (force/pwm {g:.4}, viscous {b:.1}, R² {r2:.2})"));
+        }
+        model.force_per_pwm = g;
+        model.b_cart = b;
+        model.fc_pos = fp;
+        model.fc_neg = fn_;
+        model.f_static = (g * brk).max(fp.max(fn_));
         model.act_tau = tau;
-        model.act_delay = delay;
         self.report.cart_r2 = Some(r2);
         self.report.notes.push(format!(
-            "cart: {:.4} N/PWM, viscous {:.1} N·s/m, Coulomb +{:.2}/-{:.2} N, lag {:.1} ms, delay {:.1} ms (R² {:.3})",
-            fpp,
-            model.b_cart,
-            model.fc_pos,
-            model.fc_neg,
-            tau * 1e3,
-            delay * 1e3,
-            r2
+            "cart: {g:.4} N/PWM, viscous {b:.1} N·s/m, Coulomb +{fp:.2}/-{fn_:.2} N, starts at {:.2} N, lag {:.1} ms, worst error {:.1} mm (R² {r2:.3})",
+            model.f_static, tau * 1e3, worst * 1e3
         ));
-        if r2 < 0.8 {
-            self.report.warnings.push(format!("cart model fit is poor (R² {r2:.2})"));
-        }
         Ok(())
     }
 
@@ -921,32 +1054,6 @@ fn sg_derivs(t: &[f64], x: &[f64], h: usize) -> (Vec<f64>, Vec<f64>) {
     (v, a)
 }
 
-/// First-order lag + delay applied to the logged PWM (piecewise constant).
-fn lagged_input(seg: &[Sample], tau: f64, delay: f64) -> Vec<f64> {
-    let mut out = vec![0.0; seg.len()];
-    let mut y = 0.0;
-    let input_at = |t: f64| -> f64 {
-        // last command whose apply time + delay <= t
-        let mut u = 0.0;
-        let idx = seg.partition_point(|s| s.t + delay <= t);
-        if idx > 0 {
-            let s = seg[idx - 1];
-            u = if s.enabled { s.pwm } else { 0.0 };
-        }
-        u
-    };
-    for k in 1..seg.len() {
-        let t0 = seg[k - 1].t;
-        let h = (seg[k].t - t0) / 8.0;
-        for j in 0..8 {
-            let u = input_at(t0 + (j as f64 + 0.5) * h);
-            y += h / tau * (u - y);
-        }
-        out[k] = y;
-    }
-    out
-}
-
 fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
     let m = nalgebra::Matrix3::from_fn(|i, j| a[i][j]);
     let r = m.lu().solve(&nalgebra::Vector3::from(b))?;
@@ -957,6 +1064,57 @@ fn solve4(a: [[f64; 4]; 4], b: [f64; 4]) -> Option<[f64; 4]> {
     let m = nalgebra::Matrix4::from_fn(|i, j| a[i][j]);
     let r = m.lu().solve(&nalgebra::Vector4::from(b))?;
     Some([r[0], r[1], r[2], r[3]])
+}
+
+/// Minimise `f` from `x0` (Nelder-Mead).
+fn nelder_mead<const N: usize>(f: impl Fn(&[f64; N]) -> f64, x0: [f64; N], step: [f64; N], iters: usize) -> [f64; N] {
+    let mut s: Vec<([f64; N], f64)> = vec![(x0, f(&x0))];
+    for i in 0..N {
+        let mut p = x0;
+        p[i] += step[i];
+        s.push((p, f(&p)));
+    }
+    for _ in 0..iters {
+        s.sort_by(|a, b| a.1.total_cmp(&b.1));
+        if s[N].1 - s[0].1 < 1e-7 {
+            break;
+        }
+        let mut c = [0.0; N];
+        for (p, _) in &s[..N] {
+            for j in 0..N {
+                c[j] += p[j] / N as f64;
+            }
+        }
+        let at = |k: f64| {
+            let mut q = [0.0; N];
+            for j in 0..N {
+                q[j] = c[j] + k * (s[N].0[j] - c[j]);
+            }
+            (q, f(&q))
+        };
+        let r = at(-1.0);
+        if r.1 < s[0].1 {
+            let e = at(-2.0);
+            s[N] = if e.1 < r.1 { e } else { r };
+        } else if r.1 < s[N - 1].1 {
+            s[N] = r;
+        } else {
+            let k = if r.1 < s[N].1 { at(-0.5) } else { at(0.5) };
+            if k.1 < s[N].1.min(r.1) {
+                s[N] = k;
+            } else {
+                let b = s[0].0;
+                for q in s.iter_mut().skip(1) {
+                    for j in 0..N {
+                        q.0[j] = b[j] + 0.5 * (q.0[j] - b[j]);
+                    }
+                    q.1 = f(&q.0);
+                }
+            }
+        }
+    }
+    s.sort_by(|a, b| a.1.total_cmp(&b.1));
+    s[0].0
 }
 
 #[cfg(test)]
