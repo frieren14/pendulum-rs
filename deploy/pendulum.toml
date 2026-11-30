@@ -23,11 +23,11 @@ hard_limit_m = 0.279
 swing_limit_m = 0.2
 
 [model]
-# Rod with a 200 g weight at its end (0.425 m). Bare rod: m_pend 0.1679, l_com 0.2125, j_com 0.00238.
+# Rod with a 50 g weight at its end (0.425 m). Bare rod: m_pend 0.1679, l_com 0.2125, j_com 0.00238.
 m_cart = 0.4719
-m_pend = 0.3679
-l_com = 0.3280
-j_com = 0.00650
+m_pend = 0.2179
+l_com = 0.2613
+j_com = 0.00412
 b_cart = 34.04
 b_cart_off = 9.2
 fc_pos = 1.445

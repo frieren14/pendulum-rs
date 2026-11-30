@@ -513,7 +513,7 @@ fn deployed_config() -> Config {
     Config::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/pendulum.toml"))).unwrap()
 }
 
-/// An ordinary motor carrying the rod of deploy/pendulum.toml (200 g at the end).
+/// An ordinary motor carrying the rod of deploy/pendulum.toml (weight at the end).
 fn weighted_rig(seed: u64, f: f64) -> TwinParams {
     let mut p = TwinParams::default();
     let rod = deployed_config().model;

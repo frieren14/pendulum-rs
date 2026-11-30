@@ -94,7 +94,7 @@ impl App {
         self.conn = Some(Conn::start_sim(self.twin));
     }
 
-    /// Swing-up settings for the rod with a 200 g end weight (from simulation).
+    /// Swing-up settings for the rod with an end weight (from simulation).
     pub fn weighted_swingup(now: SwingUpConfig) -> SwingUpConfig {
         SwingUpConfig { a_max: 6.0, k_x: 6.0, k_v: 0.0, ..now }
     }
