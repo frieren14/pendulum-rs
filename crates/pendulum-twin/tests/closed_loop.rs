@@ -560,3 +560,53 @@ fn upright_error_is_learned_while_balancing() {
         assert!((trim.to_radians() + err).abs() < 0.008, "err {err}: {said}");
     }
 }
+
+/// Near the + end the first direction pulse cannot move the cart: Home and Calibrate must try the
+/// other way instead of failing.
+#[test]
+fn homing_works_from_anywhere_on_the_rail() {
+    for x0 in [-0.329, -0.327, -0.31, 0.0, 0.31, 0.32, 0.323, 0.325, 0.327, 0.328, 0.329] {
+        for sign in [1.0, -1.0] {
+            for full in [false, true] {
+                let mut p = TwinParams::our_rig(&deployed_config());
+                p.x0 = x0;
+                p.encoder.sign = sign;
+                let mut r = rig_cfg(p, deployed_config());
+                let label = format!("x0 {x0}, encoder sign {sign:+}, full {full}");
+                if full {
+                    let rep = r.calibrate();
+                    assert!(rep.ok, "{label}: {}", rep.message);
+                    assert_eq!(rep.calibration.unwrap().sensors.cart_sign, sign, "{label}");
+                } else {
+                    assert_homes(&mut r, &label);
+                }
+            }
+        }
+    }
+}
+
+/// Homing again after a calibration (direction known), from right at either end.
+#[test]
+fn calibrated_home_from_the_ends() {
+    for pwm in [400.0, -400.0] {
+        let mut r = rig_cfg(TwinParams::our_rig(&deployed_config()), deployed_config());
+        assert!(r.calibrate().ok);
+        for _ in 0..4 {
+            r.cmd.send(Command::Jog { pwm, duration: 0.5 }).unwrap();
+            r.run(0.8);
+        }
+        r.cmd.send(Command::Stop).unwrap();
+        r.run(0.3);
+        assert_homes(&mut r, &format!("jog {pwm}"));
+    }
+}
+
+/// With the motor unpowered both direction pulses do nothing: still refused.
+#[test]
+fn unpowered_motor_is_still_refused() {
+    let mut p = TwinParams::default();
+    p.plant.force_per_pwm = 0.0;
+    let mut r = rig(p);
+    let rep = r.calibrate();
+    assert!(!rep.ok && rep.message.contains("did not move"), "{}", rep.message);
+}

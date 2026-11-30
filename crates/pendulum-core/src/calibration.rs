@@ -147,6 +147,8 @@ pub struct Calibrator {
     seek_still: u32,
     /// End of the direction test pulse.
     pulse_end: Option<f64>,
+    /// Direction of that pulse (-1 after a + pulse that could not move the cart).
+    pulse_dir: f64,
     /// PWM needed to start the cart (worst direction), and what that adds to the pulses.
     breakaway: f64,
     extra: f64,
@@ -200,6 +202,7 @@ impl Calibrator {
             seek_moved: 0,
             seek_still: 0,
             pulse_end: None,
+            pulse_dir: 1.0,
             breakaway: 0.0,
             extra: 0.0,
             prog_idx: 0,
@@ -371,7 +374,7 @@ impl Calibrator {
                 // A stiff cart gets a longer pulse, until it has clearly moved.
                 let Some(end) = self.pulse_end else {
                     if el < 0.12 || (d.abs() < 60 && el < 0.4) {
-                        return self.run(250.0, true);
+                        return self.run(250.0 * self.pulse_dir, true);
                     }
                     self.pulse_end = Some(el);
                     return self.run(0.0, true);
@@ -380,12 +383,20 @@ impl Calibrator {
                     return self.run(0.0, true);
                 }
                 if d.abs() < 30 {
+                    if self.pulse_dir > 0.0 {
+                        // Probably at the + end already: try the other way.
+                        self.pulse_dir = -1.0;
+                        self.pulse_end = None;
+                        self.c_start = inp.counts;
+                        self.goto(Phase::CartSign, inp.t);
+                        return self.run(0.0, true);
+                    }
                     return self.fail(format!(
-                        "cart did not move on a +250 PWM pulse (Δ = {d} counts). Check motor power, \
+                        "cart did not move on a +250 or a -250 PWM pulse (Δ = {d} counts). Check motor power, \
                          and that reply fields are not swapped (sensors.swap_fields)."
                     ));
                 }
-                self.sensors.cart_sign = d.signum() as f64;
+                self.sensors.cart_sign = d.signum() as f64 * self.pulse_dir;
                 self.cart_sign_known = true;
                 self.report.notes.push(format!("cart sign {:+} ({} counts on test pulse)", self.sensors.cart_sign, d));
                 if self.cfg.find_range {

@@ -240,7 +240,7 @@ GUI fades the cart and shows a banner until then.
 
 1. **Settle**: motor off, waits (up to 90 s) for the rod to hang still and records the hanging
    angle reading. This defines the angle zero.
-2. **Motor direction**: short +250 PWM pulse; positive x is defined as the direction positive PWM
+2. **Motor direction**: short +250 PWM pulse (then −250 if the cart cannot move, at the + end); positive x is defined as the direction positive PWM
    drives the cart.
 3. **Range**: drives at PWM 300 into the − end stop and then the + end stop, detecting the stall.
    This gives the travel in counts, counts/m, and the centre.
