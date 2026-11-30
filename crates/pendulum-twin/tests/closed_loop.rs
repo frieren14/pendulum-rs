@@ -230,3 +230,66 @@ fn swapped_reply_fields_are_detected_and_fixable_by_config() {
     let rep = r.calibrate();
     assert!(rep.ok, "{}", rep.message);
 }
+
+fn assert_homes(r: &mut Rig, label: &str) {
+    r.cmd.send(Command::Home).unwrap();
+    r.run(20.0);
+    let st = r.engine.status();
+    assert_eq!(st.mode, ModeKind::Disabled, "{label}: {:?}", st.fault);
+    assert!(st.homed, "{label}: not homed");
+    let x = r.twin.lock().unwrap().view().state.x;
+    assert!(x.abs() < 0.02, "{label}: cart not centred (x = {x:.3})");
+}
+
+/// Home on an uncalibrated unit finds the motor direction itself; it must compare the test
+/// pulse with the encoder reading when it starts, not with 0.
+#[test]
+fn uncalibrated_home_after_jog() {
+    for sign in [1.0, -1.0] {
+        for pwm in [300.0, -300.0] {
+            let mut p = TwinParams::default();
+            p.encoder.sign = sign;
+            p.x0 = 0.0;
+            let mut r = rig(p); // counter powers up at 0
+            r.run(0.5);
+            r.cmd.send(Command::Jog { pwm, duration: 0.4 }).unwrap();
+            r.run(1.0);
+            r.cmd.send(Command::Stop).unwrap();
+            r.run(0.5);
+            assert_homes(&mut r, &format!("encoder sign {sign:+}, jog {pwm:+}"));
+        }
+    }
+}
+
+#[test]
+fn uncalibrated_home_with_nonzero_encoder() {
+    for sign in [1.0, -1.0] {
+        for initial in [0u16, 500, 5000, 60_000, 65_300] {
+            let mut p = TwinParams::default();
+            p.encoder.sign = sign;
+            p.encoder.initial_counts = initial;
+            let mut r = rig(p);
+            r.run(0.5);
+            assert_homes(&mut r, &format!("encoder sign {sign:+}, initial count {initial}"));
+        }
+    }
+}
+
+/// A stiff cart used to stall 4-8 mm short of the centre until calibration timed out.
+#[test]
+fn stiff_cart_still_reaches_centre() {
+    for friction in [4.0, 4.5, 5.0, 5.5, 6.0] {
+        for sign in [1.0, -1.0] {
+            let mut p = TwinParams::default();
+            p.plant.fc_pos = friction;
+            p.plant.fc_neg = friction;
+            p.plant.f_static = friction;
+            p.encoder.sign = sign;
+            let mut r = rig(p);
+            let rep = r.calibrate();
+            assert!(rep.ok, "friction {friction} N, sign {sign:+}: {}", rep.message);
+            let x = r.twin.lock().unwrap().view().state.x;
+            assert!(x.abs() < 0.006, "friction {friction} N: x = {x:.4}");
+        }
+    }
+}

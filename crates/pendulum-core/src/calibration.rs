@@ -133,6 +133,9 @@ pub struct Calibrator {
     vel: f64,
     prev: Option<(f64, f64)>,
     arrived_since: Option<f64>,
+    /// Extra PWM built up while the cart is stuck short of the centre.
+    stuck_boost: f64,
+    stuck_t: f64,
     prog_idx: usize,
     prog_stage: u8,
     stage_start: f64,
@@ -172,6 +175,8 @@ impl Calibrator {
             vel: 0.0,
             prev: None,
             arrived_since: None,
+            stuck_boost: 0.0,
+            stuck_t: f64::NAN,
             prog_idx: 0,
             prog_stage: 0,
             stage_start: 0.0,
@@ -217,6 +222,24 @@ impl Calibrator {
         self.phase = p;
         self.phase_start = t;
         self.arrived_since = None;
+        self.stuck_boost = 0.0;
+    }
+
+    /// PWM toward the centre. `CartPositioner` only compensates nominal friction, so a stiffer
+    /// cart stalls a few mm short; build up extra PWM while it is stuck. The boost never takes the
+    /// output above `home_pwm` (known to move the cart: it found the end stops) unless the
+    /// positioner alone already asks for more.
+    fn centre_pwm(&mut self, t: f64, x: f64) -> f64 {
+        let base = CartPositioner::default().step(&self.nominal, x, self.vel, 0.0);
+        let dt = (t - self.stuck_t).clamp(0.0, 0.02);
+        self.stuck_t = t;
+        if x.abs() > 0.003 && self.vel.abs() < 0.02 {
+            self.stuck_boost += if dt.is_nan() { 0.0 } else { 80.0 * dt };
+        } else {
+            self.stuck_boost = 0.0;
+        }
+        let lim = base.abs().max(self.cfg.home_pwm);
+        (base - self.stuck_boost * x.signum()).clamp(-lim, lim)
     }
 
     fn fail(&mut self, msg: String) -> CalAction {
@@ -234,6 +257,8 @@ impl Calibrator {
     pub fn step(&mut self, inp: CalInput) -> CalAction {
         if self.phase_start.is_nan() {
             self.phase_start = inp.t;
+            // Home can start directly in CartSign, without the Settle phase setting this.
+            self.c_start = inp.counts;
         }
         // The command we issued last tick is what is acting from this sample on.
         self.log.push(Sample {
@@ -365,9 +390,12 @@ impl Calibrator {
             }
             Phase::Centre => {
                 if el > 6.0 {
-                    return self.fail("could not reach the centre".into());
+                    return self.fail(format!(
+                        "could not reach the centre (x = {:+.1} mm, v = {:+.3} m/s, last PWM {:+.0})",
+                        x * 1e3, self.vel, self.last_cmd.0
+                    ));
                 }
-                let pwm = pos.step(&model, x, self.vel, 0.0);
+                let pwm = self.centre_pwm(inp.t, x);
                 if CartPositioner::arrived(x, self.vel, 0.0) {
                     let since = *self.arrived_since.get_or_insert(inp.t);
                     if inp.t - since > 0.4 {
@@ -422,7 +450,7 @@ impl Calibrator {
                                 return self.run(0.0, true);
                             }
                         }
-                        pos.step(&model, x, self.vel, 0.0)
+                        self.centre_pwm(inp.t, x)
                     }
                 };
                 self.run(out, true)
