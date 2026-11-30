@@ -467,9 +467,10 @@ fn stiff_cart_is_identified() {
     }
 }
 
-/// A fast actuator used to make the cart fit fail (force/pwm 0.18, viscous rate 200 on the real unit).
+/// A cart fit far from the known machine (like 0.013 N/PWM, lag 4 ms on the real unit, where swing-up
+/// then could not get the rod up) must not reach the controllers; its friction must.
 #[test]
-fn fast_actuator_is_identified() {
+fn unusual_cart_fit_is_not_used() {
     let mut p = TwinParams::default();
     friction(&mut p, 6.0);
     p.plant.act_tau *= 0.15;
@@ -477,9 +478,40 @@ fn fast_actuator_is_identified() {
     let mut r = rig(p);
     let rep = r.calibrate();
     print_report(&rep);
-    assert!(rep.ok && rep.warnings.is_empty(), "{} {:?}", rep.message, rep.warnings);
-    let m = rep.calibration.unwrap().model;
-    let (gain, gain0) = (m.force_per_pwm / m.b_cart, p.plant.force_per_pwm / p.plant.b_cart);
-    assert!((gain / gain0 - 1.0).abs() < 0.15, "{gain} vs {gain0}");
-    assert!(m.act_tau < 0.012, "lag {}", m.act_tau);
+    assert!(rep.ok && rep.warnings.iter().any(|w| w.contains("unusual cart fit")), "{} {:?}", rep.message, rep.warnings);
+    let (m, nom) = (rep.calibration.unwrap().model, pendulum_core::PlantModel::default());
+    assert_eq!((m.force_per_pwm, m.b_cart, m.act_tau), (nom.force_per_pwm, nom.b_cart, nom.act_tau));
+    assert!((m.fc_pos - 6.0).abs() < 1.0 && (m.fc_neg - 6.0).abs() < 1.0, "{} {}", m.fc_pos, m.fc_neg);
+}
+
+/// A stiff but otherwise normal cart must get up and balance most of the time (it may drop and retry).
+#[test]
+fn stiff_cart_swings_up_after_calibration() {
+    let mut p = TwinParams::default();
+    friction(&mut p, 6.4);
+    p.encoder.flicker = 0.7;
+    let mut r = rig(p);
+    assert!(r.calibrate().ok);
+    r.cmd.send(Command::SwingUp).unwrap();
+    let mut balanced = 0;
+    for _ in 0..400 {
+        r.run(0.1);
+        balanced += (r.mode() == ModeKind::Balance) as u32;
+    }
+    assert!(balanced > 250, "balanced only {:.0} s of 40", balanced as f64 * 0.1);
+}
+
+/// The model calibration saved for the real unit (0.0132 N/PWM, 8.3 N·s/m, lag 4 ms) must be refused
+/// by the same rule: check that it really cannot swing a normal rig up.
+#[test]
+fn real_unit_bad_model_cannot_swing_up() {
+    let mut r = rig(TwinParams::default());
+    let mut m = r.calibrate().calibration.unwrap().model;
+    (m.force_per_pwm, m.b_cart, m.fc_pos, m.fc_neg, m.act_tau) = (0.013222, 8.317, 2.16, 2.262, 0.00406);
+    r.cmd.send(Command::SetModel { model: m }).unwrap();
+    r.cmd.send(Command::SwingUp).unwrap();
+    for _ in 0..200 {
+        r.run(0.1);
+        assert_ne!(r.mode(), ModeKind::Balance);
+    }
 }

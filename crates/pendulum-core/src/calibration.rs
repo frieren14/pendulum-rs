@@ -816,20 +816,36 @@ impl Calibrator {
             worst = worst.max((x - xm).abs());
         }));
         let r2 = 1.0 - e2 / t2;
-        let rat = g / nom.force_per_pwm;
-        if !(0.3..3.0).contains(&rat) || r2 < 0.95 {
+        if r2 < 0.95 {
             return Err(format!("poor fit (force/pwm {g:.4}, viscous {b:.1}, R² {r2:.2})"));
         }
-        model.force_per_pwm = g;
-        model.b_cart = b;
-        model.fc_pos = fp;
-        model.fc_neg = fn_;
-        model.f_static = (g * brk).max(fp.max(fn_));
-        model.act_tau = tau;
+        // Position data separate force, drag and lag poorly, and a driver that does not behave like
+        // the model bends all three. Far from the known machine, swing-up and balance do better with
+        // the nominal dynamics plus the one thing that is measured well: the PWM lost to friction.
+        let trusted = (0.028..0.055).contains(&g) && (24.0..60.0).contains(&b) && (0.018..0.06).contains(&tau);
+        if trusted {
+            model.force_per_pwm = g;
+            model.b_cart = b;
+            model.fc_pos = fp;
+            model.fc_neg = fn_;
+            model.f_static = (g * brk).max(fp.max(fn_));
+            model.act_tau = tau;
+        } else {
+            let lost = |f: f64| (f / g).clamp(0.0, 250.0) * nom.force_per_pwm;
+            model.fc_pos = lost(fp);
+            model.fc_neg = lost(fn_);
+            model.f_static = nom.f_static.max(model.fc_pos).max(model.fc_neg);
+            self.report.warnings.push(format!(
+                "unusual cart fit ({g:.4} N/PWM, viscous {b:.1} N·s/m, lag {:.1} ms): kept the nominal force, drag and lag, \
+                 used only the measured friction ({:.0}/{:.0} PWM)",
+                tau * 1e3, fp / g, fn_ / g
+            ));
+        }
         self.report.cart_r2 = Some(r2);
         self.report.notes.push(format!(
-            "cart: {g:.4} N/PWM, viscous {b:.1} N·s/m, Coulomb +{fp:.2}/-{fn_:.2} N, starts at {:.2} N, lag {:.1} ms, worst error {:.1} mm (R² {r2:.3})",
-            model.f_static, tau * 1e3, worst * 1e3
+            "{}: {g:.4} N/PWM, viscous {b:.1} N·s/m, Coulomb +{fp:.2}/-{fn_:.2} N, lag {:.1} ms, worst error {:.1} mm (R² {r2:.3})",
+            if trusted { "cart" } else { "cart fit (not used)" },
+            tau * 1e3, worst * 1e3
         ));
         Ok(())
     }
