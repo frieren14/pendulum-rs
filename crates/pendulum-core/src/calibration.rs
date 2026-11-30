@@ -136,6 +136,7 @@ pub struct Calibrator {
     /// Extra PWM built up while the cart is stuck short of the centre.
     stuck_boost: f64,
     stuck_t: f64,
+    stuck_x: f64,
     /// Encoder reading where the current end-stop search started, and its recent movement.
     seek_from: i64,
     seek_moved: i64,
@@ -180,6 +181,7 @@ impl Calibrator {
             arrived_since: None,
             stuck_boost: 0.0,
             stuck_t: f64::NAN,
+            stuck_x: f64::NAN,
             seek_from: 0,
             seek_moved: 0,
             prog_idx: 0,
@@ -253,13 +255,24 @@ impl Calibrator {
         let base = CartPositioner::default().step(&self.nominal, x, self.vel, 0.0);
         let dt = (t - self.stuck_t).clamp(0.0, 0.02);
         self.stuck_t = t;
-        if x.abs() > 0.003 && self.vel.abs() < 0.02 {
+        // Judged from position: one flickering encoder count reads as ~0.01 m/s.
+        if x.abs() > 0.003 && (x - self.stuck_x).abs() < 0.0015 {
             self.stuck_boost += if dt.is_nan() { 0.0 } else { 80.0 * dt };
         } else {
             self.stuck_boost = 0.0;
+            self.stuck_x = x;
         }
         let lim = base.abs().max(self.cfg.home_pwm);
         (base - self.stuck_boost * x.signum()).clamp(-lim, lim)
+    }
+
+    /// Near the centre for `hold` seconds. Position only, so encoder flicker cannot block it.
+    fn centred(&mut self, t: f64, x: f64, hold: f64) -> bool {
+        if x.abs() >= 0.004 {
+            self.arrived_since = None;
+            return false;
+        }
+        t - *self.arrived_since.get_or_insert(t) > hold
     }
 
     fn fail(&mut self, msg: String) -> CalAction {
@@ -432,20 +445,21 @@ impl Calibrator {
                     ));
                 }
                 let pwm = self.centre_pwm(inp.t, x);
-                if CartPositioner::arrived(x, self.vel, 0.0) {
-                    let since = *self.arrived_since.get_or_insert(inp.t);
-                    if inp.t - since > 0.4 {
-                        let done = self.kind == CalKind::Home || self.free_range.1 > 0;
-                        let next = if done { Phase::Done } else { Phase::CartId };
-                        self.goto(next, inp.t);
-                        self.stage_start = inp.t;
-                        if next == Phase::Done {
-                            return self.finish();
-                        }
-                        return self.run(0.0, true);
+                // The centre comes from the end stops, so stopping a little off it is harmless.
+                let near = el > 4.0 && x.abs() < 0.015;
+                let centred = self.centred(inp.t, x, 0.4);
+                if centred || near {
+                    if !centred {
+                        self.report.notes.push(format!("stopped {:+.1} mm from the centre", x * 1e3));
                     }
-                } else {
-                    self.arrived_since = None;
+                    let done = self.kind == CalKind::Home || self.free_range.1 > 0;
+                    let next = if done { Phase::Done } else { Phase::CartId };
+                    self.goto(next, inp.t);
+                    self.stage_start = inp.t;
+                    if next == Phase::Done {
+                        return self.finish();
+                    }
+                    return self.run(0.0, true);
                 }
                 self.run(pwm, true)
             }
@@ -474,9 +488,10 @@ impl Calibrator {
                         0.0
                     }
                     _ => {
-                        let done = CartPositioner::arrived(x, self.vel, 0.0) || st > 3.0;
+                        let done = self.centred(inp.t, x, 0.1) || st > 3.0;
                         if done && st > 0.2 {
                             self.prog_idx += 1;
+                            self.arrived_since = None;
                             self.prog_stage = 0;
                             self.stage_start = inp.t;
                             if self.prog_idx >= CART_PROGRAM.len() {

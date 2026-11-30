@@ -48,11 +48,14 @@ pub struct EncoderParams {
     pub sign: f64,
     /// Counter value at power-up (the cart is wherever it is).
     pub initial_counts: u16,
+    /// Reading flicker (± counts, uniform) while the driver is on: vibration, PWM ripple.
+    #[serde(default)]
+    pub flicker: f64,
 }
 
 impl Default for EncoderParams {
     fn default() -> Self {
-        Self { counts_per_m: 5268.0 / 0.658, sign: -1.0, initial_counts: 0 }
+        Self { counts_per_m: 5268.0 / 0.658, sign: -1.0, initial_counts: 0, flicker: 0.0 }
     }
 }
 

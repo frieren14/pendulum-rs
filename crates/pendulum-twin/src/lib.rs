@@ -138,7 +138,8 @@ impl Twin {
             }
         }
         let e = self.phys.p.encoder;
-        let counts = (e.sign * self.phys.s.x * e.counts_per_m).round() as i64 + self.enc_offset;
+        let flicker = if self.enabled && e.flicker > 0.0 { e.flicker * (2.0 * self.rng.uniform() - 1.0) } else { 0.0 };
+        let counts = (e.sign * self.phys.s.x * e.counts_per_m + flicker).round() as i64 + self.enc_offset;
         let pos = (raw as u16).min(4095);
         let enc = counts.rem_euclid(65536) as u16;
         self.last_raw = (pos, enc);

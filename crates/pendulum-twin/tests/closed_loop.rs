@@ -370,3 +370,28 @@ fn displayed_position_is_true_after_first_end_stop() {
         }
     }
 }
+
+/// Encoder flicker of about one count kept a motionless, centred cart from ever counting as
+/// arrived; stiff and oscillating carts must not fail on a few millimetres either.
+#[test]
+fn centring_survives_encoder_flicker() {
+    for flicker in [0.75, 1.0, 2.0, 3.0] {
+        for f in [1.5, 5.0, 6.0] {
+            let mut p = TwinParams::default();
+            p.encoder.flicker = flicker;
+            friction(&mut p, f);
+            let mut r = rig(p);
+            let rep = r.calibrate();
+            assert!(rep.ok, "flicker {flicker}, friction {f}: {}", rep.message);
+            let x = r.twin.lock().unwrap().view().state.x;
+            assert!(x.abs() < 0.016, "flicker {flicker}, friction {f}: x = {x:.4}");
+        }
+    }
+    let mut p = TwinParams::default();
+    p.plant.b_cart = 10.0;
+    p.plant.act_tau = 0.08;
+    let mut r = rig(p);
+    r.cmd.send(Command::Home).unwrap();
+    r.run(25.0);
+    assert!(r.engine.status().homed, "oscillating cart: {:?}", r.engine.status().fault);
+}
