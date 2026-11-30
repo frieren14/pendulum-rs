@@ -259,8 +259,28 @@ fn controls(s: &App, k: &Kit, t: &tok::Theme) -> El {
             .child(section("Run", k, t, run))
             .child(section("Setup", k, t, setup))
             .child(section("Manual", k, t, vec![jog, push, cart_ref]))
+            .child(section("Swing-up settings", k, t, swingup_panel(s, k, t)))
             .child(foldable("LQR tuning", s.show_lqr, t, |s: &mut App| s.show_lqr = !s.show_lqr, lqr)),
     )
+}
+
+/// The swing-up settings the server is using now.
+fn swingup_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {
+    let Some(c) = s.client.status.as_ref().map(|x| x.swingup) else {
+        return vec![label("no status yet", t.text_secondary)];
+    };
+    let idle = s.conn.is_some() && s.mode() == ModeKind::Disabled;
+    let set = |l: &'static str, f: fn(pendulum_core::config::SwingUpConfig) -> pendulum_core::config::SwingUpConfig| {
+        Button::new(l).variant(ButtonVariant::Outline).disabled(!idle).on_press(move |s: &mut App| s.set_swingup(f)).build(k)
+    };
+    vec![
+        text(format!("a_max {:.1}  k_x {:.1}  k_v {:.1}\nk_energy {:.0}  pwm_limit {:.0}", c.a_max, c.k_x, c.k_v, c.k_energy, c.pwm_limit)).font(MONO).color(t.text).wrap(),
+        row()
+            .gap(6.0)
+            .child(set("Weighted rod", App::weighted_swingup))
+            .child(set("Defaults", |now| pendulum_core::config::SwingUpConfig { pwm_limit: now.pwm_limit, ..Default::default() })),
+        label("Until the server restarts. Motor must be disabled.", t.text_secondary).wrap(),
+    ]
 }
 
 fn lqr_panel(s: &App, k: &Kit, t: &tok::Theme) -> Vec<El> {

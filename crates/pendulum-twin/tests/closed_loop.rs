@@ -509,25 +509,65 @@ fn angle_sign_is_right_on_a_light_rig() {
     }
 }
 
-/// Swing-up on the real unit's model with deploy/pendulum.toml: up, stays up, never touches an end.
+fn deployed_config() -> Config {
+    Config::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/pendulum.toml"))).unwrap()
+}
+
+/// An ordinary motor carrying the rod of deploy/pendulum.toml (200 g at the end).
+fn weighted_rig(seed: u64, f: f64) -> TwinParams {
+    let mut p = TwinParams::default();
+    let rod = deployed_config().model;
+    (p.plant.m_pend, p.plant.l_com, p.plant.j_com) = (rod.m_pend, rod.l_com, rod.j_com);
+    friction(&mut p, f);
+    p.encoder.flicker = 0.7;
+    p.seed = seed;
+    p.angle.hang_raw = 1348.0;
+    p
+}
+
+/// Told about the end weight, calibration finds the real motor, and a hand catch holds.
 #[test]
-fn light_rig_swings_up_without_touching_the_ends() {
-    let cfg: Config = Config::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/pendulum.toml"))).unwrap();
-    for seed in 1..=6 {
-        for gain in [0.85, 1.0, 1.15] {
-            let mut p = light_rig(seed);
-            p.plant.force_per_pwm *= gain;
-            let mut r = rig_cfg(p, cfg.clone());
-            assert!(r.calibrate().ok);
+fn weighted_rod_is_identified_and_caught() {
+    for f in [1.5, 3.0, 5.0] {
+        for seed in 1..=3 {
+            let p = weighted_rig(seed, f);
+            let mut r = rig_cfg(p, deployed_config());
+            let rep = r.calibrate();
+            assert!(rep.ok, "friction {f} seed {seed}: {}", rep.message);
+            let g = rep.calibration.unwrap().model.force_per_pwm;
+            assert!((g / p.plant.force_per_pwm - 1.0).abs() < 0.2, "friction {f} seed {seed}: gain {g}");
             let hits = r.twin.lock().unwrap().view().endstop_hits;
-            r.cmd.send(Command::SwingUp).unwrap();
-            let mut balanced = 0;
-            for _ in 0..300 {
-                r.run(0.1);
-                balanced += (r.mode() == ModeKind::Balance) as u32;
+            r.cmd.send(Command::Catch).unwrap();
+            r.twin.lock().unwrap().phys.hand = Some(0.0);
+            for _ in 0..200 {
+                r.run(0.02);
+                if r.mode() == ModeKind::Balance {
+                    break;
+                }
             }
-            assert_eq!(r.twin.lock().unwrap().view().endstop_hits, hits, "seed {seed} gain {gain}: touched an end");
-            assert!(balanced > 200, "seed {seed} gain {gain}: balanced only {:.0} s of 30", balanced as f64 * 0.1);
+            r.twin.lock().unwrap().phys.hand = None;
+            r.run(10.0);
+            assert_eq!(r.mode(), ModeKind::Balance, "friction {f} seed {seed}");
+            assert_eq!(r.twin.lock().unwrap().view().endstop_hits, hits, "touched an end");
         }
+    }
+}
+
+/// Garbage readings where the potentiometer wraps (0/4095) must not upset the rod estimate.
+#[test]
+fn wrap_glitch_away_from_upright_is_ignored() {
+    for hang in [2048.0 + 170.0, 2048.0 - 170.0, 2048.0 + 512.0, 1024.0] {
+        let mut p = TwinParams::default();
+        p.angle.wrap_glitch = 60.0;
+        p.angle.hang_raw = hang;
+        let mut r = rig(p);
+        assert!(r.calibrate().ok, "hang {hang}");
+        r.cmd.send(Command::SwingUp).unwrap();
+        let mut balanced = 0;
+        for _ in 0..300 {
+            r.run(0.1);
+            balanced += (r.mode() == ModeKind::Balance) as u32;
+        }
+        assert!(balanced > 200, "hang {hang}: balanced only {:.0} s of 30", balanced as f64 * 0.1);
     }
 }

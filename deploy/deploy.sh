@@ -4,6 +4,7 @@
 #   deploy/deploy.sh pi@raspberrypi.local                 # build (auto method), install, start
 #   deploy/deploy.sh --setup-uart pi@raspberrypi.local    # also enable the GPIO UART (needs a reboot)
 #   deploy/deploy.sh --method remote pi@raspberrypi.local # build on the Pi itself
+#   deploy/deploy.sh --new-config pi@raspberrypi.local    # also replace the Pi's config (old one kept as .bak)
 #   deploy/deploy.sh --uninstall pi@raspberrypi.local
 #
 # Build methods (auto picks the first that works):
@@ -21,6 +22,7 @@ set -euo pipefail
 METHOD=auto
 SETUP_UART=0
 UNINSTALL=0
+NEW_CONFIG=0
 START=1
 HOST=""
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -33,8 +35,9 @@ while [[ $# -gt 0 ]]; do
     -m|--method) METHOD="$2"; shift 2 ;;
     --setup-uart) SETUP_UART=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
+    --new-config) NEW_CONFIG=1; shift ;;
     --no-start) START=0; shift ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) HOST="$1"; shift ;;
   esac
@@ -153,6 +156,15 @@ fi
   sudo install -m 0644 /tmp/pendulum-deploy/pendulum-server.service /etc/systemd/system/pendulum-server.service
   sudo systemctl daemon-reload
   rm -rf /tmp/pendulum-deploy'
+
+if [[ $NEW_CONFIG == 1 ]]; then
+  say "replacing /etc/pendulum/pendulum.toml (old one kept as pendulum.toml.bak)"
+  scp -q "$ROOT/deploy/pendulum.toml" "$HOST:/tmp/pendulum-new.toml"
+  "${SSH[@]}" 'set -e
+    sudo cp /etc/pendulum/pendulum.toml /etc/pendulum/pendulum.toml.bak
+    sudo install -m 0644 /tmp/pendulum-new.toml /etc/pendulum/pendulum.toml
+    rm -f /tmp/pendulum-new.toml'
+fi
 
 if [[ $SETUP_UART == 1 ]]; then
   say "configuring the GPIO UART (/dev/serial0) for the ACROME board"

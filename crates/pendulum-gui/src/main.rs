@@ -12,7 +12,7 @@ mod view;
 
 use conn::Conn;
 use pendulum_core::client::ClientState;
-use pendulum_core::config::LqrConfig;
+use pendulum_core::config::{LqrConfig, SwingUpConfig};
 use pendulum_core::net::{Command, ModeKind};
 use pendulum_twin::{TwinParams, TwinView};
 use rune::{AppSpec, KeyEvent, Tx, Waker};
@@ -92,6 +92,19 @@ impl App {
         self.error = None;
         self.demo = None;
         self.conn = Some(Conn::start_sim(self.twin));
+    }
+
+    /// Swing-up settings for the rod with a 200 g end weight (from simulation).
+    pub fn weighted_swingup(now: SwingUpConfig) -> SwingUpConfig {
+        SwingUpConfig { a_max: 6.0, k_x: 6.0, k_v: 0.0, ..now }
+    }
+
+    /// Change the running swing-up settings (motor off only; lost when the server restarts).
+    pub fn set_swingup(&mut self, f: fn(SwingUpConfig) -> SwingUpConfig) {
+        let now = self.client.status.as_ref().map(|s| s.swingup);
+        if let (Some(now), ModeKind::Disabled) = (now, self.mode()) {
+            self.send(Command::SetSwingUp { swingup: f(now) });
+        }
     }
 
     /// The connected rig's identified physics, if it is calibrated and its motor is off
@@ -222,6 +235,18 @@ mod tests {
     use rune::{Env, Runtime};
     use pendulum_core::net::ServerMsg;
     use std::time::Duration;
+
+    #[test]
+    fn swingup_settings_reach_the_engine() {
+        let mut app = init();
+        std::thread::sleep(Duration::from_millis(400));
+        app.client.poll(app.conn.as_ref().unwrap().session());
+        app.set_swingup(App::weighted_swingup);
+        std::thread::sleep(Duration::from_millis(400));
+        app.client.poll(app.conn.as_ref().unwrap().session());
+        let s = app.client.status.as_ref().expect("status").swingup;
+        assert_eq!((s.a_max, s.k_x, s.k_v), (6.0, 6.0, 0.0));
+    }
 
     #[test]
     fn simulate_rig_needs_a_calibrated_idle_rig() {
